@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.1
+// @version      0.6.2
 // @description  打开页面默认已暂停，点开始选当前标签页共享音频（本地静音、不用装扩展），PCM发本地ASR助手转写定位，直播时长只兜底；双课程切换+场控1语义计划+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.1';
+const SCRIPT_VERSION='0.6.2';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.5.6：打开页面默认不自动开始，状态栏显示已暂停，点「开始」才发送场控1/2/审核
@@ -490,6 +490,7 @@ function advanceTo(seg,source,detail){
 function onTranscript(text,source){
   state.asrLastAt=Date.now(); state.locateSource='asr';
   if(!state.userStarted){ update(); return; } // 未点开始：不定位推进、不发送
+  if(typeof field1GuideScan==='function') field1GuideScan(text); // 明确引导立即DOM发送
   const r=locate(text,state.current);
   if(!state.autoStarted&&r.score>=0.35){ // ASR优先：首个可信转写定位后才启动，不用时长猜段
     state.current=Math.max(1,r.seg-1); state.started=true; state.autoStarted=true;
@@ -1081,6 +1082,7 @@ const f1AutoFired=new Set();   // '段号:组key' 防重复
 const f1AutoQueue=[];          // {seg,key,group,answers,hit}
 let f1AutoLastAt=0, f1AutoTimer=null;
 function field1AutoScan(segNum){
+  return; // v0.6.2 语义计划/触发词仅参考，只在ASR明确引导时发
   if(!CONFIG.FIELD1_AUTO||!state.userStarted||state.manualPaused) return;
   if(CONFIG.FIELD1_PLAN&&FIELD1_PLAN.some(p=>p.segment===segNum)) return; // 语义计划覆盖段，触发词不重复
   const seg=segInfo(segNum); if(!seg||!seg.x) return;
@@ -1128,6 +1130,7 @@ const WANNING_FIELD1_PLAN=[{"segment":1,"offsetSec":6,"group":"问好","count":2
 COURSES.wanning.plan=WANNING_FIELD1_PLAN; if(state.course==='wanning') FIELD1_PLAN=WANNING_FIELD1_PLAN;
 const f1PlanFired=new Set();
 function field1PlanOnSegment(segNum){
+  return; // v0.6.2 计划仅参考
   if(!CONFIG.FIELD1_PLAN||!CONFIG.FIELD1_AUTO||!state.userStarted||state.manualPaused) return;
   FIELD1_PLAN.forEach((p,i)=>{
     if(p.segment!==segNum||f1PlanFired.has(i)) return;
@@ -1141,6 +1144,7 @@ function field1PlanOnSegment(segNum){
 }
 window.__field1PlanOnSegment=field1PlanOnSegment;
 function field1PlanTick(elapsed){
+  return; // v0.6.2 计划仅参考
   if(state.asrConnected) return; // ASR模式计划随段到达触发，不按时长
   if(!CONFIG.FIELD1_PLAN||!CONFIG.FIELD1_AUTO||state.manualPaused||!state.autoStarted) return;
   FIELD1_PLAN.forEach((p,i)=>{
@@ -1158,6 +1162,39 @@ function field1PlanTick(elapsed){
   field1AutoPump();
 }
 window.__field1PlanTick=field1PlanTick;
+
+// ===== 场控1快捷DOM点击 v0.6.2 =====
+// ASR转写听到老师明确引导学员回答才立即DOM填变体发送，不用鼠标；计划仅参考。
+const f1GuideLast=new Map();
+function field1GuideVariants(x){
+  const known={'有':['有','有的','有啊'],'对':['对','对的','是','是的','没错'],'是':['是','是的','对','对的'],'懂':['懂','懂了','听懂','明白了'],'明白':['明白','明白了','懂了'],'准':['准','很准','太准了','太准'],'好':['好','好的','太好了','谢谢老师'],'想':['想','想学习','非常想'],'能':['能','能的','可以'],'可以':['可以','能','没问题'],'收到':['收到','收到了','好的'],'认同':['认同','非常认同','对']};
+  if(known[x]) return known[x];
+  if(/^\d+$/.test(x)) return [x];
+  return [x,x+'的',x+'老师'].filter((v,i,a)=>a.indexOf(v)===i);
+}
+function field1GuideScan(text){
+  if(!state.userStarted||state.manualPaused) return false;
+  const t=String(text||'').replace(/\s/g,'');
+  const patterns=[
+    /(?:有的同学|有同学|同学们|大家|请大家|请同学们|请|来)?(?:回复|回|扣|打出|打|发)(?:一个|个|一下)?([0-9一二三四五六七八九十]{1,3}|有|对|是|懂|明白|准|好|想|能|可以|收到|认同|结个善缘|趋吉避凶)/,
+    /(?:评论区|公屏)(?:里)?(?:回复|扣|打出|打|发)(?:一个|个)?([0-9一二三四五六七八九十]{1,3}|有|对|是|懂|明白|准|好|想|能|可以|收到|认同|结个善缘|趋吉避凶)/,
+    /(?:有的同学|同学们|大家)(?:来)?回复([^\s，。！？]{1,6})/
+  ];
+  let x=null,hit=null;
+  for(const re of patterns){ const m=t.match(re); if(m){hit=m[0]; x=m[1]; break;} }
+  if(!x) return false;
+  x=x.replace(/(老师|同学们|大家)$/,'');
+  const now=Date.now();
+  if(now-(f1GuideLast.get(x)||0)<30000){ record('field1-guide-dedupe',{x,hit}); return false; }
+  f1GuideLast.set(x,now);
+  const answers=field1GuideVariants(x);
+  f1AutoQueue.unshift({seg:state.current,key:'guide:'+x,group:null,answers,hit,count:CONFIG.FIELD1_AUTO_COUNT||15,guide:true,reason:'老师引导回复'+x});
+  record('field1-guide-queue',{x,hit,answers,segment:state.current});
+  field1AutoPump();
+  return true;
+}
+window.__field1GuideScan=field1GuideScan;
+
 window.__field1AutoScan=field1AutoScan;
 
 // ===== 更新检测 v0.5.4：只提示新版，绝不自动刷新页面 =====
