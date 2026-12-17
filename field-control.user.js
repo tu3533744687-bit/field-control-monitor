@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         星炎云场控+审核一体化（双课程·ASR定位优先）
+// @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.0
-// @description  打开页面默认已暂停，状态栏可切换宛宁第二节/知奕数字八字第二节；ASR连接后以转写语义定位为准、直播时长只兜底；场控1语义计划+场控2逐条发送+秒过审核。
+// @version      0.6.1
+// @description  打开页面默认已暂停，点开始选当前标签页共享音频（本地静音、不用装扩展），PCM发本地ASR助手转写定位，直播时长只兜底；双课程切换+场控1语义计划+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
 // @grant        none
@@ -12,7 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.0';
+const SCRIPT_VERSION='0.6.1';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.5.6：打开页面默认不自动开始，状态栏显示已暂停，点「开始」才发送场控1/2/审核
@@ -165,11 +165,11 @@ next(){ return st.queue[0]||null;}
 // ===PURE-LOGIC-END===
 
 // ===== DOM 适配层（场控页）=====
-const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:true,userStarted:false,waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false,course:'wanning',asrConnected:false,asrLastAt:0,locateSource:'duration'};
+const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:true,userStarted:false,waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false,course:'wanning',asrConnected:false,asrLastAt:0,locateSource:'duration',tabAudio:'未共享',tabAudioActive:false,audioWsConnected:false};
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
 panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;max-width:520px;opacity:.92';
-panel.innerHTML='<span id="fm-status">场控审核 v0.6.0 已暂停（点开始发送）</span> '+
+panel.innerHTML='<span id="fm-status">场控审核 v0.6.1 已暂停（点开始选标签页音频）</span> '+
  '<button id="fm-pause" style="font-size:11px;padding:1px 6px">开始</button> '+
  '<button id="fm-course" style="font-size:11px;padding:1px 6px">宛宁第二节</button> '+
  '<button id="fm-hide" style="font-size:11px;padding:1px 6px">隐藏</button>'+
@@ -458,7 +458,7 @@ function update(){
   const mode=!state.userStarted?'已暂停（点开始发送）':state.manualPaused?'已暂停(助手)':es.missing?'⚠缺行暂停待恢复':es.running?'自动发送中':'等待直播时长';
   const badge=(typeof rvAuditBadgeCount==='function')?rvAuditBadgeCount():null;
   const rv=(typeof rvState!=='undefined')?('｜审核'+(rvState.dryRun?'干跑':'自动')+' 待'+(badge===null?'?':badge)+' 通过'+rvState.approved+' 拒绝'+rvState.rejected+' 留审'+rvHeldCount):'';
-  $('#fm-status').textContent='v'+SCRIPT_VERSION+'｜'+COURSES[state.course].label+'｜'+mode+'｜定位:'+(state.asrConnected?'ASR优先':'时长兜底')+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
+  $('#fm-status').textContent='v'+SCRIPT_VERSION+'｜'+COURSES[state.course].label+'｜'+mode+'｜定位:'+((state.asrConnected&&state.tabAudioActive)?'ASR优先':'时长兜底')+'｜音频:'+state.tabAudio+(state.tabAudioActive?(state.audioWsConnected?'(助手已连)':'(等助手8766)'):'')+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
    '｜已发'+es.sentCount+'｜队列'+es.queue.length+
    (nxt?'｜下一条 表'+nxt.file+' 序号'+nxt.index:'')+
    (state.currentFile?'｜当前表'+state.currentFile:'')+rv+
@@ -500,13 +500,98 @@ function onTranscript(text,source){
   if(r.seg>state.current) advanceTo(r.seg,source,{score:r.score});
   else update();
 }
-$('#fm-pause').addEventListener('click',()=>{
-  if(!state.userStarted){ // 首次点「开始」：才启动场控1/2/审核
-    state.userStarted=true; state.manualPaused=false; record('manual-start',{durationSec:state.lastDurationSec});
-    if(!state.autoStarted&&!state.asrConnected&&state.lastDurationSec>0) autoStart(state.lastDurationSec);
-    // 时长未知/为0时，2秒跟随定时器读到时长后自动 autoStart
+
+// ===== 标签页音频识别（v0.6.1：免扩展）=====
+// 点「开始」时 getDisplayMedia 选当前标签页并勾选共享音频；suppressLocalAudioPlayback 本地静音；
+// 降采样 16k 单声道 PCM s16le 发 ws://127.0.0.1:8766，ASR助手须以 extension 模式运行（start-extension.bat），
+// 转写仍从 8765 回插件。暂停时停发PCM但保留共享，恢复不用重选；停止共享后下次恢复/开始会重新弹选择。
+let tabStream=null,tabCtx=null,tabSource=null,tabProcessor=null,audioWs=null,audioWsTimer=null,tabAudioStarting=false;
+function fmDownsampleToInt16(input,inputRate){
+  const ratio=inputRate/16000,outLen=Math.floor(input.length/ratio),out=new Int16Array(outLen);
+  for(let i=0;i<outLen;i++){
+    const start=Math.floor(i*ratio),end=Math.min(input.length,Math.floor((i+1)*ratio));
+    let sum=0; for(let j=start;j<end;j++) sum+=input[j];
+    const v=Math.max(-1,Math.min(1,sum/Math.max(1,end-start)));
+    out[i]=v<0?v*32768:v*32767;
   }
-  else if(state.manualPaused){ state.manualPaused=false; record('manual-resume',{}); engine.resume(); }
+  return out;
+}
+function connectAudioWS(){
+  if(audioWs&&(audioWs.readyState===WebSocket.OPEN||audioWs.readyState===WebSocket.CONNECTING)) return;
+  try{
+    audioWs=new WebSocket('ws://127.0.0.1:8766'); audioWs.binaryType='arraybuffer';
+    audioWs.onopen=()=>{ state.audioWsConnected=true; record('tab-audio-ws-connected',{}); try{audioWs.send(JSON.stringify({type:'hello',format:'pcm_s16le',sampleRate:16000,channels:1,title:document.title,source:'userscript-getDisplayMedia'}));}catch(e){} update(); };
+    audioWs.onclose=()=>{ state.audioWsConnected=false; update(); if(tabStream){ clearTimeout(audioWsTimer); audioWsTimer=setTimeout(connectAudioWS,3000); } };
+    audioWs.onerror=()=>{ try{audioWs.close();}catch(e){} };
+  }catch(e){ state.audioWsConnected=false; }
+}
+function stopTabAudio(reason){
+  clearTimeout(audioWsTimer);
+  try{tabProcessor&&tabProcessor.disconnect();}catch(e){}
+  try{tabSource&&tabSource.disconnect();}catch(e){}
+  try{tabStream&&tabStream.getTracks().forEach(t=>t.stop());}catch(e){}
+  try{tabCtx&&tabCtx.close();}catch(e){}
+  try{audioWs&&audioWs.close();}catch(e){}
+  tabStream=tabCtx=tabSource=tabProcessor=audioWs=null;
+  state.tabAudioActive=false; state.audioWsConnected=false; state.tabAudio='未共享';
+  record('tab-audio-stop',{reason:reason||''}); update();
+}
+async function startTabAudio(){
+  if(tabStream||tabAudioStarting) return true;
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getDisplayMedia){
+    state.alertMsg='⚠ 浏览器不支持标签页音频共享，改用时长兜底'; record('tab-audio-unsupported',{}); update(); return false;
+  }
+  tabAudioStarting=true; state.tabAudio='选择中'; state.alertMsg='请选择当前场控标签页并勾选「共享标签页音频」'; update();
+  try{
+    const stream=await navigator.mediaDevices.getDisplayMedia({
+      video:{displaySurface:'browser',frameRate:{max:1}},
+      audio:{suppressLocalAudioPlayback:true,echoCancellation:false,noiseSuppression:false,autoGainControl:false},
+      preferCurrentTab:true,selfBrowserSurface:'include',systemAudio:'exclude'
+    });
+    const audioTracks=stream.getAudioTracks();
+    if(!audioTracks.length){
+      stream.getTracks().forEach(t=>t.stop());
+      state.tabAudio='未共享音频'; state.alertMsg='⚠ 没共享到音频：点暂停再恢复，选当前标签页并勾选「共享标签页音频」；先用时长兜底';
+      record('tab-audio-no-track',{}); update(); return false;
+    }
+    tabStream=stream;
+    audioTracks[0].addEventListener('ended',()=>{ state.alertMsg='⚠ 标签页音频共享已停止，时长兜底；点暂停再恢复可重新共享'; stopTabAudio('track-ended'); });
+    tabCtx=new AudioContext();
+    tabSource=tabCtx.createMediaStreamSource(stream);
+    tabProcessor=tabCtx.createScriptProcessor(4096,2,1);
+    tabProcessor.onaudioprocess=e=>{
+      if(state.manualPaused||!state.userStarted) return; // 暂停停发PCM，保留共享
+      if(!audioWs||audioWs.readyState!==WebSocket.OPEN) return;
+      const ch0=e.inputBuffer.getChannelData(0);
+      let mono=ch0;
+      if(e.inputBuffer.numberOfChannels>1){
+        const ch1=e.inputBuffer.getChannelData(1); mono=new Float32Array(ch0.length);
+        for(let i=0;i<ch0.length;i++) mono[i]=(ch0[i]+ch1[i])/2;
+      }
+      const pcm=fmDownsampleToInt16(mono,tabCtx.sampleRate);
+      if(pcm.length) { try{audioWs.send(pcm.buffer);}catch(err){} }
+    };
+    tabSource.connect(tabProcessor);
+    const mute=tabCtx.createGain(); mute.gain.value=0; // 图内静音，不回放
+    tabProcessor.connect(mute); mute.connect(tabCtx.destination);
+    state.tabAudioActive=true; state.tabAudio='标签页(本地静音)'; state.alertMsg='';
+    record('tab-audio-start',{sampleRate:tabCtx.sampleRate,trackLabel:audioTracks[0].label||''});
+    connectAudioWS(); update(); return true;
+  }catch(e){
+    state.tabAudio='未共享'; state.alertMsg='⚠ 标签页音频共享取消/失败，先用时长兜底；点暂停再恢复可重试';
+    record('tab-audio-error',{err:String(e&&e.message||e)}); update(); return false;
+  }finally{ tabAudioStarting=false; }
+}
+window.__fieldTabAudio={start:startTabAudio,stop:stopTabAudio,get active(){return state.tabAudioActive;}};
+
+$('#fm-pause').addEventListener('click',()=>{
+  if(!state.userStarted){ // 首次点「开始」：弹标签页音频选择，启动场控1/2/审核
+    state.userStarted=true; state.manualPaused=false; record('manual-start',{durationSec:state.lastDurationSec});
+    startTabAudio(); // 必须在点击手势内调用；共享成功后ASR优先，失败/取消时长兜底
+    if(!state.autoStarted&&!(state.asrConnected&&state.tabAudioActive)&&state.lastDurationSec>0&&!tabAudioStarting) autoStart(state.lastDurationSec);
+    // 时长未知/为0或正在选音频时，2秒跟随定时器按定位模式自动 autoStart
+  }
+  else if(state.manualPaused){ state.manualPaused=false; record('manual-resume',{}); if(!tabStream) startTabAudio(); engine.resume(); }
   else { state.manualPaused=true; record('manual-pause',{}); engine.pause(); }
   update();
 });
@@ -552,7 +637,8 @@ setInterval(()=>{
   const sec=readLiveDuration();
   if(sec===null){ update(); return; }
   state.lastDurationSec=sec;
-  if(state.asrConnected){ state.locateSource='asr'; update(); return; } // ASR连接后时长不推进段号、不触发计划
+  if(state.asrConnected&&state.tabAudioActive){ state.locateSource='asr'; update(); return; } // 标签页音频+ASR都通后时长不推进段号、不触发计划
+  if(tabAudioStarting){ update(); return; } // 正在选标签页音频，先不按时长猜段
   state.locateSource='duration';
   if(typeof field1PlanTick==='function') field1PlanTick(sec+CONFIG.DURATION_OFFSET_SEC);
   if(!state.autoStarted){ if(sec>0&&(CONFIG.AUTO_START||state.userStarted)&&!state.manualPaused) autoStart(sec); else update(); return; }
