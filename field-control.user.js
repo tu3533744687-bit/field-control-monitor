@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（第二节·逐条发送+秒过审核）
 // @namespace    marscrm-field-monitor
-// @version      0.4.6
+// @version      0.4.7
 // @description  全自动：场控2按讲课进度逐条发送 + 场控1按段自动触发+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -160,7 +160,7 @@ const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
 panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;max-width:520px;opacity:.92';
-panel.innerHTML='<span id="fm-status">场控审核 v0.4.6 启动中…</span> '+
+panel.innerHTML='<span id="fm-status">场控审核 v0.4.7 启动中…</span> '+
  '<button id="fm-pause" style="font-size:11px;padding:1px 6px">暂停</button>'+
  '<div id="fm-alert" style="color:#ffb3b3;font-weight:bold"></div>';
 document.body.appendChild(panel);
@@ -434,7 +434,7 @@ function update(){
   const mode=state.manualPaused?'已暂停(助手)':es.missing?'⚠缺行暂停待恢复':es.running?'自动发送中':'等待直播时长';
   const badge=(typeof rvAuditBadgeCount==='function')?rvAuditBadgeCount():null;
   const rv=(typeof rvState!=='undefined')?('｜审核'+(rvState.dryRun?'干跑':'自动')+' 待'+(badge===null?'?':badge)+' 通过'+rvState.approved+' 拒绝'+rvState.rejected+' 留审'+rvHeldCount):'';
-  $('#fm-status').textContent='v0.4.6｜'+mode+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
+  $('#fm-status').textContent='v0.4.7｜'+mode+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
    '｜已发'+es.sentCount+'｜队列'+es.queue.length+
    (nxt?'｜下一条 表'+nxt.file+' 序号'+nxt.index:'')+
    (state.currentFile?'｜当前表'+state.currentFile:'')+rv+
@@ -827,7 +827,8 @@ const FIELD1_TRIGGERS=[
 ];
 const FIELD1_ANSWERS=[
   ['能不能',['能','能的','可以','没问题']],
-  ['有没有',['有','有的']],
+  ['有没有',['有','有的','有啊']],
+  ['回复有',['有','有的','有啊']],['回个有',['有','有的','有啊']],['扣有',['有','有的','有啊']],
   ['想不想',['想','想的','非常想']],
   ['愿不愿意',['愿意','愿意的','非常愿意']],
   ['扣1',['1']],['扣一',['1']],['扣2',['2']],['扣二',['2']]
@@ -845,14 +846,15 @@ window.__field1Answer=function(question,count){
 // 段落推进时扫描当前段逐字稿，命中老师提问模式自动发对应模板组。
 // 每段每组只触发一次；两次自动触发间隔至少 FIELD1_MIN_GAP_MS，多组命中排队依次发。
 const FIELD1_AUTO_RULES=[
-  {key:'懂',     re:/听没?听懂|听懂了?吗|懂了?吗|明不明白|明白了?吗|能不能明白/, group:'懂'},
-  {key:'对',     re:/对不对|是不是/, group:'对'},
-  {key:'准',     re:/准不准|准吗/, group:'准'},
-  {key:'好感恩', re:/好不好/, group:'好感恩'},
+  {key:'有',     re:/有没有|回复一?个?有|回个有|扣个?有/, answers:['有','有的','有啊']},
+  {key:'懂',     re:/听没?听懂|听懂了?吗|懂了?吗|明不明白|明白了?吗|能不能明白|回复一?个?懂|回个懂|扣个?懂/, group:'懂'},
+  {key:'对',     re:/对不对|是不是|回复一?个?对|回个对|扣个?对/, group:'对'},
+  {key:'准',     re:/准不准|准吗|回复一?个?准|回个准|扣个?准/, group:'准'},
+  {key:'好感恩', re:/好不好|回复一?个?好(?!了)|回个好(?!了)|扣个?好(?!了)/, group:'好感恩'},
   {key:'能',     re:/能不能/, answers:['能','能的','可以','没问题']},
-  {key:'扣1',    re:/扣个?一|扣个?1(?!\d)/, answers:['1']},
-  {key:'扣2',    re:/扣个?二|扣个?2(?!\d)/, answers:['2']},
-  {key:'想学习', re:/想不想|想学习/, group:'想学习'},
+  {key:'扣1',    re:/扣个?一|扣个?1(?!\d)|回复一?个?1(?!\d)/, answers:['1']},
+  {key:'扣2',    re:/扣个?二|扣个?2(?!\d)|回复一?个?2(?!\d)/, answers:['2']},
+  {key:'想学习', re:/想不想|想学习|回复一?个?想|回个想|扣个?想/, group:'想学习'},
   {key:'晚安再见',re:/晚安|再见/, group:'晚安再见'},
 ];
 const f1AutoFired=new Set();   // '段号:组key' 防重复
@@ -899,6 +901,6 @@ function field1AutoPump(){
 }
 window.__field1AutoScan=field1AutoScan;
 
-connectWS(); update(); record('started',{segments:SEGMENTS.length,version:'0.4.4',autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
+connectWS(); update(); record('started',{segments:SEGMENTS.length,version:'0.4.7',autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
 window.__fieldAuditV04={state,engine,locate,SEGMENTS,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG};
 })();
