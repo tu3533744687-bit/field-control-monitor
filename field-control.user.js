@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（第二节·逐条发送+秒过审核）
 // @namespace    marscrm-field-monitor
-// @version      0.4.7
-// @description  全自动：场控2按讲课进度逐条发送 + 场控1按段自动触发+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
+// @version      0.5.0
+// @description  全自动：场控2按讲课进度逐条发送 + 场控1语义计划回复+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
 // @grant        none
@@ -21,7 +21,8 @@ const CONFIG={
   DELAY_MIN_MS:1100, DELAY_MAX_MS:2200, // 平台1秒内只能发一条
   DURATION_OFFSET_SEC:0,
   WATCHDOG_MS:30000,
-  FIELD1_AUTO:true,         // 段落推进时扫描逐字稿提问，自动场控1回复对应模板组
+  FIELD1_AUTO:true,         // 场控1语义计划为主，触发词扫描兜底
+  FIELD1_PLAN:true,         // 按逐字稿语义预置114个场控1动作，到段+offset自动发送
   FIELD1_AUTO_COUNT:15,     // 自动触发每组发送数量
   FIELD1_MIN_GAP_MS:20000,  // 场控1自动触发最小间隔，防刷屏
 };
@@ -501,6 +502,7 @@ setInterval(()=>{
   const sec=readLiveDuration();
   if(sec===null){ update(); return; }
   state.lastDurationSec=sec;
+  if(typeof field1PlanTick==='function') field1PlanTick(sec+CONFIG.DURATION_OFFSET_SEC);
   if(!state.autoStarted){ if(sec>0&&CONFIG.AUTO_START) autoStart(sec); else update(); return; }
   const seg=segmentAtSecond(sec+CONFIG.DURATION_OFFSET_SEC);
   if(seg>state.current) advanceTo(seg,'live-duration',{durationSec:sec});
@@ -739,40 +741,75 @@ let f1Busy=false;
 // 场控1通用批量发送：助手通过页面调用 window.__field1Send(text,count,trigger)
 // 例：老师问「对不对」→ __field1Answer('对不对',15)，多变体多行填入；内容不限于1/2，任意文本。
 async function field1Send(text,count,trigger){
-  text=String(text==null?'':text).trim();
+  // 场控1文本框提示为逗号分隔变体，换行会被合并，统一转逗号
+  text=String(text==null?'':text).split('\n').map(v=>v.trim()).filter(Boolean).join(',');
   const qty=Math.min(300,Math.max(1,Number(count)||15));
   if(!text) return false;
   if(f1Busy){ record('field1-busy',{text,qty,trigger:trigger||''}); return false; }
   f1Busy=true;
   const msg=t=>{ state.alertMsg=t; update(); };
+  const W=()=>window.innerWidth||1200;
+  // 场控1区域在页面中部；左下助理输入框（说点什么）在左栏，必须排除
+  const inField1Zone=el=>{ const r=el.getBoundingClientRect(),cx=r.left+r.width/2;
+    return cx>W()*0.15&&cx<W()*0.88; };
+  const findArea=()=>[...document.querySelectorAll('textarea')].filter(el=>{
+      if(!fmVisible(el)||!inField1Zone(el)) return false;
+      const ph=el.placeholder||'';
+      if(/说点什么/.test(ph)) return false; // 助理输入框
+      return true;
+    }).sort((a,b)=>{
+      // 优先逗号分隔提示，其次多行大框
+      const score=el=>((/逗号|分隔|多条|每行/.test(el.placeholder||'')?10:0)
+        +el.getBoundingClientRect().height/20);
+      return score(b)-score(a);
+    })[0]||null;
   try{
     const opened=await fmOpenSubTab('场控1');
     if(!opened){ msg('⚠ 没找到场控1标签，场控1未发送「'+text+'」×'+qty); record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-tab'}); return false; }
-    const areas=[...document.querySelectorAll('textarea')].filter(el=>fmVisible(el));
-    const area=areas[areas.length-1];
-    if(!area){ msg('⚠ 场控1文本框没找到，未发送「'+text+'」×'+qty);
-      record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-textarea'});
+    await fmSleep(400);
+    let area=findArea();
+    if(!area){ // 再等渲染重试一次
+      await fmSleep(600); area=findArea(); }
+    if(!area){ msg('⚠ 场控1文本框没找到（已排除助理输入框），未发送「'+text+'」×'+qty);
+      record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-field1-textarea',
+        textareas:[...document.querySelectorAll('textarea')].filter(el=>fmVisible(el))
+          .map(el=>(el.placeholder||'').slice(0,30)+'@'+Math.round(el.getBoundingClientRect().left))});
       await fmOpenSubTab('场控2'); return false; }
+    const ar=area.getBoundingClientRect();
+    record('field1-area',{placeholder:(area.placeholder||'').slice(0,40),
+      left:Math.round(ar.left),top:Math.round(ar.top),w:Math.round(ar.width),h:Math.round(ar.height)});
     fmSetValue(area,text);
+    // 数量输入：场控1区域内、靠近文本框的数字输入
     const qtyInputs=[...document.querySelectorAll('input[type="number"],input:not([type])')]
-      .filter(el=>fmVisible(el)&&/^\d+$/.test(el.value||''));
-    if(qtyInputs.length) fmSetValue(qtyInputs[qtyInputs.length-1],String(qty));
+      .filter(el=>fmVisible(el)&&inField1Zone(el)&&/^\d+$/.test(el.value||''))
+      .sort((a,b)=>Math.abs(fmCenterY(a)-fmCenterY(area))-Math.abs(fmCenterY(b)-fmCenterY(area)));
+    if(qtyInputs.length) fmSetValue(qtyInputs[0],String(qty));
     await fmSleep(200);
+    // 发送按钮：场控1区域内、靠近文本框，排除助理区发送
     const sendBtn=[...document.querySelectorAll('button,a,span,div')].filter(el=>
-      fmVisible(el)&&(el.innerText||'').trim()==='发送')
-      .sort((a,b)=>Math.abs(a.getBoundingClientRect().top-area.getBoundingClientRect().bottom)
-                  -Math.abs(b.getBoundingClientRect().top-area.getBoundingClientRect().bottom))[0];
+      fmVisible(el)&&(el.innerText||'').trim()==='发送'&&inField1Zone(el)&&el.children.length<=2)
+      .sort((a,b)=>(Math.abs(fmCenterY(a)-fmCenterY(area))+Math.abs(a.getBoundingClientRect().left-ar.left)/4)
+                  -(Math.abs(fmCenterY(b)-fmCenterY(area))+Math.abs(b.getBoundingClientRect().left-ar.left)/4))[0];
     if(!sendBtn){ msg('⚠ 场控1发送按钮没找到，未发送「'+text+'」×'+qty);
-      record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-send-btn'});
+      record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-field1-send-btn'});
       await fmOpenSubTab('场控2'); return false; }
+    const variants=text.split(',');
+    const before=(document.body.innerText||'');
     sendBtn.click();
-    state.lastField1='「'+text.split('\n').join('/')+'」×'+qty+(trigger?'（触发:'+trigger+'）':'');
-    state.field1Trigger=trigger||'';
-    state.alertMsg='';
-    record('field1-send',{text,qty,trigger:trigger||'',segment:state.current});
-    await fmSleep(600);
+    await fmSleep(900);
+    // 验证：发送成功提示 / 文本框清空 / 公屏出现变体
+    const after=(document.body.innerText||'');
+    const cleared=!area.value||area.value.trim()==='';
+    const tip=/发送成功/.test(after)&&!/发送成功/.test(before.slice(-2000));
+    const onScreen=variants.some(v=>v&&after.split(v).length>before.split(v).length);
+    const ok=cleared||tip||onScreen;
+    record(ok?'field1-send':'field1-send-unverified',
+      {text,qty,trigger:trigger||'',segment:state.current,cleared,tip,onScreen});
+    if(ok){ state.lastField1='「'+variants.join('/')+'」×'+qty+(trigger?'（触发:'+trigger+'）':'');
+      state.field1Trigger=trigger||''; state.alertMsg=''; }
+    else msg('⚠ 场控1已点发送但未验证到公屏「'+text+'」×'+qty);
     await fmOpenSubTab('场控2');
-    update(); return true;
+    update(); return ok;
   }catch(e){ msg('⚠ 场控1发送异常：'+e);
     record('field1-fail',{text,qty,trigger:trigger||'',reason:String(e)});
     await fmOpenSubTab('场控2'); return false;
@@ -842,7 +879,7 @@ window.__field1Answer=function(question,count){
   return field1Send(fmShuffle(hit[1]).join('\n'),count,hit[0]);
 };
 
-// ===== 场控1按段自动触发 =====
+// ===== 场控1语义计划回复 =====
 // 段落推进时扫描当前段逐字稿，命中老师提问模式自动发对应模板组。
 // 每段每组只触发一次；两次自动触发间隔至少 FIELD1_MIN_GAP_MS，多组命中排队依次发。
 const FIELD1_AUTO_RULES=[
@@ -862,6 +899,7 @@ const f1AutoQueue=[];          // {seg,key,group,answers,hit}
 let f1AutoLastAt=0, f1AutoTimer=null;
 function field1AutoScan(segNum){
   if(!CONFIG.FIELD1_AUTO||state.manualPaused) return;
+  if(CONFIG.FIELD1_PLAN&&FIELD1_PLAN.some(p=>p.segment===segNum)) return; // 语义计划覆盖段，触发词不重复
   const seg=segInfo(segNum); if(!seg||!seg.x) return;
   for(const rule of FIELD1_AUTO_RULES){
     const id=segNum+':'+rule.key;
@@ -885,11 +923,11 @@ function field1AutoPump(){
     if(!job) return;
     if(state.manualPaused){ record('field1-auto-skip-paused',{segment:job.seg,key:job.key}); field1AutoPump(); return; }
     f1AutoLastAt=Date.now();
-    const trigger='自动·第'+job.seg+'段「'+job.hit+'」';
+    const trigger=job.plan?('语义计划·第'+job.seg+'段:'+job.reason):('自动·第'+job.seg+'段「'+job.hit+'」');
     let ok=false;
     try{
-      ok=job.group? await window.__field1Template(job.group,CONFIG.FIELD1_AUTO_COUNT,trigger)
-                  : await field1Send(fmShuffle(job.answers).join('\n'),CONFIG.FIELD1_AUTO_COUNT,trigger);
+      ok=job.group? await window.__field1Template(job.group,job.count||CONFIG.FIELD1_AUTO_COUNT,trigger)
+                  : await field1Send(fmShuffle(job.answers).join('\n'),job.count||CONFIG.FIELD1_AUTO_COUNT,trigger);
       if(job.group&&ok) state.field1Trigger=trigger;
     }catch(e){ record('field1-auto-error',{segment:job.seg,key:job.key,err:String(e)}); }
     state.field1AutoCount++;
@@ -899,8 +937,31 @@ function field1AutoPump(){
     field1AutoPump();
   },wait);
 }
+
+// ===== 场控1语义回复计划 v0.5 =====
+// 逐段理解逐字稿语义预置：老师提问/互动/情绪点/知识点确认时回复，纯讲授不发。
+// 全程114次，覆盖109段；到段起始秒+offsetSec自动发送，触发词扫描仅兜底未覆盖段。
+const FIELD1_PLAN=[{"segment":1,"offsetSec":6,"group":"问好","count":15,"reason":"老师开场问好并点名欢迎同学"},{"segment":2,"offsetSec":10,"variants":["听到","听得到","声音正常","正常","听得很清楚"],"count":20,"reason":"老师问能否听到声音、声音是否正常，请回复听到"},{"segment":3,"offsetSec":24,"variants":["领到了","四个都领到了","都领到了","领到啦"],"count":20,"reason":"老师问昨天四个福利是否都领到，请回复领到了"},{"segment":4,"offsetSec":14,"variants":["2","2","第二天来了","扣2 第二天"],"count":20,"reason":"老师统计第一天扣1、第二天扣2，多数为第二天"},{"segment":7,"offsetSec":20,"variants":["发了","已经发了","发给班主任了","发啦"],"count":20,"reason":"老师问姓名是否已发给班主任做一对一解析，请回复发了"},{"segment":13,"offsetSec":19,"variants":["准备好了","笔记本准备好了","准备好啦","准备好了老师"],"count":20,"reason":"老师问笔记本准备好没有，请回复准备好了"},{"segment":18,"offsetSec":6,"variants":["1","1 有能量","有能量","扣1"],"count":20,"reason":"老师问符有没有能量，有扣1没有扣2"},{"segment":22,"offsetSec":4,"variants":["1","认可","扣1 认可","听过"],"count":20,"reason":"老师问有没有听过念经念咒、认可扣1不认可扣2"},{"segment":29,"offsetSec":34,"group":"趋吉避凶","count":15,"reason":"老师讲学易经智慧是为了趋吉避凶、把日子过好"},{"segment":30,"offsetSec":22,"variants":["有","想过","有想过这个问题","想过"],"count":15,"reason":"老师问有没有想过同年同月同日生为何命运不同，请回复有"},{"segment":34,"offsetSec":29,"variants":["认同","非常认同","认同老师","对 认同"],"count":20,"reason":"老师讲保持人间努力是真正的人间英雄，问认不认同请回复认同"},{"segment":35,"offsetSec":10,"group":"想学习","count":15,"reason":"老师说大家想改变人生、要多互动学习找改变方法"},{"segment":46,"offsetSec":4,"variants":["1","重要","扣1 重要","名字很重要"],"count":20,"reason":"老师问名字重不重要，重要扣1不重要扣2"},{"segment":49,"offsetSec":33,"variants":["1","扣1","有地图的","准备充分的"],"count":20,"reason":"老师问寻宝时有地图准备的人扣1还是没准备扣2更容易找到"},{"segment":54,"offsetSec":34,"group":"对","count":15,"reason":"老师问要不要用传统文化让人生更丰富精彩更好"},{"segment":56,"offsetSec":19,"variants":["不可以","不能不带","对 不可以","名字不能锁柜子里"],"count":15,"reason":"老师问出门能不能不带名字把它锁柜子里，是不是不可以"},{"segment":58,"offsetSec":29,"group":"可以不能","count":20,"reason":"老师问不改身份证、改个名字让别人叫可不可以"},{"segment":62,"offsetSec":22,"variants":["1","2","3","4"],"count":15,"reason":"老师讲命与名字的四种情况，问1234你是哪一个请打出来"},{"segment":63,"offsetSec":21,"variants":["嘉","嘉字","中间的嘉","是嘉"],"count":20,"reason":"老师让找李嘉诚的太极点，觉得是嘉就打嘉"},{"segment":64,"offsetSec":53,"variants":["1","明白","扣1 明白","能明白"],"count":20,"reason":"老师讲无辈分字三字名中间字占70%，问能不能明白请扣1"},{"segment":66,"offsetSec":9,"variants":["2","理解","扣2 理解","能理解"],"count":20,"reason":"老师讲有辈分字时太极字位置，问能不能理解请扣2"},{"segment":67,"offsetSec":29,"variants":["3","理解","扣3 理解","能理解"],"count":20,"reason":"老师讲辈分字在末尾时中间字占70%，问能不能理解请扣3"},{"segment":73,"offsetSec":39,"group":"懂","count":15,"reason":"老师讲叠字名影响婚姻事业健康、最好改掉，问能不能明白"},{"segment":79,"offsetSec":19,"group":"懂","count":15,"reason":"老师讲宝宝出生后再取名、不要透支能量福报，问能不能明白"},{"segment":80,"offsetSec":9,"group":"对","count":15,"reason":"老师问有没有老大跟爸爸姓、老二跟妈妈姓的情况，并指出跟爸爸姓运气好些"},{"segment":81,"offsetSec":7,"group":"对","count":15,"reason":"老师讲胎教不用提前取名、叫宝宝就好，是不是"},{"segment":81,"offsetSec":30,"group":"好感恩","count":15,"reason":"老师号召把知识截图分享给怀孕女生、广传积累福报"},{"segment":83,"offsetSec":23,"variants":["4","理解","扣4 理解","能理解"],"count":20,"reason":"老师总结太极字占70%能量，问能不能理解请扣4"},{"segment":84,"offsetSec":36,"group":"对","count":15,"reason":"老师讲毛主席曾用名李德胜寓意离开才能得胜利，是不是"},{"segment":85,"offsetSec":21,"variants":["好的去了解一下","了解一下","谢谢老师分享","去查查资料"],"count":15,"reason":"老师说对黎明李娜这段历史感兴趣可查资料了解一下好不好"},{"segment":86,"offsetSec":45,"group":"对","count":15,"reason":"老师用一楼看不到沟、到三楼才懂绕路的比喻讲困难，是不是"},{"segment":87,"offsetSec":32,"group":"对","count":15,"reason":"老师问有没有经历过当时过不去的困难、失恋后遇到更好的经历"},{"segment":87,"offsetSec":58,"group":"好感恩","count":15,"reason":"老师讲要多表达感恩、看自己拥有什么不要只盯着没有的"},{"segment":88,"offsetSec":46,"group":"对","count":15,"reason":"老师讲一命二运三风水六名、名字排第六比长相敬神还重要要重视"},{"segment":89,"offsetSec":29,"group":"对","count":15,"reason":"老师讲叫得上名字的明星基本都改过名字、刘德华改名后招贵人"},{"segment":90,"offsetSec":17,"group":"对","count":15,"reason":"老师讲成龙原名陈港生、红遍亚洲红遍世界，对吧"},{"segment":91,"offsetSec":7,"group":"对","count":15,"reason":"老师连问王菲刘亦菲改名前后对不对，观众附和确认"},{"segment":92,"offsetSec":9,"variants":["遇上老师攒好运","老师是我的贵人","顺风顺水","太棒了","感恩老师"],"count":20,"reason":"老师念学员好运留言并肯定转运念头，情绪共鸣"},{"segment":93,"offsetSec":17,"group":"对","count":15,"reason":"讲名正言顺、名字与能量匹配是不是，知识点确认"},{"segment":94,"offsetSec":2,"group":"对","count":15,"reason":"开头直接问同学们你们认为是不是"},{"segment":95,"offsetSec":25,"variants":["认认真真听","认真听课","知道了老师","听老师的"],"count":15,"reason":"老师提醒别急问名字好坏、要认真听八个方面"},{"segment":98,"offsetSec":9,"variants":["认认真真学","自己学自己改","学好少踩坑","好好学"],"count":20,"reason":"问认认真真学好不好、学多少少踩多少坑，强互动"},{"segment":101,"offsetSec":16,"variants":["我的点在上面","点在中间","点在下面","动动脑筋来钱","动心思来钱"],"count":20,"reason":"问名字里有没有点、点在上中下，学员对照自报"},{"segment":102,"offsetSec":21,"group":"懂","count":15,"reason":"强调四点为火不是水的知识点，要了解记住"},{"segment":103,"offsetSec":23,"variants":["我的点在左边","点在右边","招贵人","大方请客","我的点在上面"],"count":20,"reason":"明确让同学们把点的位置打出来"},{"segment":104,"offsetSec":30,"group":"对","count":15,"reason":"总结后问老师说的对不对"},{"segment":108,"offsetSec":29,"group":"太准","count":20,"reason":"木性人心软直率问是不是这样，学员说太对了"},{"segment":111,"offsetSec":49,"variants":["讲义气","为朋友两肋插刀","性格比较刚","太准了"],"count":15,"reason":"金性竖钩讲义气脾气刚，问是不是这样"},{"segment":112,"offsetSec":29,"variants":["上男下女","男人看上面","女人看下面","记住了"],"count":15,"reason":"讲上下结构上男下女好不好，原理确认"},{"segment":113,"offsetSec":13,"variants":["老婆管钱","女人管钱","财政大权在女人手里","老婆管钱快乐每一天"],"count":20,"reason":"问智字财政大权在男人还是女人手里"},{"segment":115,"offsetSec":8,"group":"太准","count":15,"reason":"以刘诗诗为例问有没有看到这种能量场"},{"segment":116,"offsetSec":16,"variants":["一人一半","都有财","一人一半管钱","两个人都有"],"count":20,"reason":"诗字左右都有点，追问财政大权掌握在谁手里"},{"segment":120,"offsetSec":41,"group":"太准","count":15,"reason":"半包围与全包围对老婆态度，问是不是这么回事"},{"segment":120,"offsetSec":55,"group":"对","count":20,"reason":"总结婚姻好要取上下左右半包围字，问是不是这样"},{"segment":121,"offsetSec":6,"group":"懂","count":20,"reason":"连问理不理解、能不能听明白"},{"segment":122,"offsetSec":39,"variants":["见过这样的人","很有威严","不敢得罪他","金气比较足"],"count":15,"reason":"问人群中有没有不说话却有威严的人"},{"segment":125,"offsetSec":39,"group":"想学习","count":15,"reason":"讲易经与日常生活关联，问以后讲好不好"},{"segment":128,"offsetSec":29,"variants":["梅兰竹菊不用","福不耐久","记住了","不用花的名字"],"count":15,"reason":"地雷字梅兰竹菊花卉名不能用，知识点确认"},{"segment":130,"offsetSec":11,"variants":["听过梅花香自苦寒来","梅兰竹菊都不好","福不耐久","记住了"],"count":15,"reason":"问有没有听过梅花香自苦寒来"},{"segment":137,"offsetSec":8,"variants":["我叫霞","右腿受伤了","太准了","叫雪容易宫寒"],"count":20,"reason":"问直播间有没有叫霞的人、右腿易受伤"},{"segment":143,"offsetSec":46,"variants":["要看八字","不绝对","结合八字看","记住了"],"count":15,"reason":"强调解字不绝对、要根据八字，纠偏确认"},{"segment":149,"offsetSec":12,"group":"对","count":15,"reason":"名字里水火相冲能量能顺吗，肯定不顺是不是"},{"segment":151,"offsetSec":10,"group":"太准","count":15,"reason":"直接问老师讲的对不对"},{"segment":155,"offsetSec":31,"variants":["名字只是其中一个因素","不能偏激","学易学不能偏激","记住了"],"count":15,"reason":"提醒名字不是全部、学完不能偏激"},{"segment":156,"offsetSec":5,"group":"想学习","count":20,"reason":"学员想拜师改名，拜师情绪点"},{"segment":161,"offsetSec":19,"group":"太准","count":15,"reason":"月有阴晴圆缺、叫月婚姻不好，问是不是"},{"segment":162,"offsetSec":26,"variants":["累","重大事靠自己","靠不上男的","太准了"],"count":20,"reason":"问女字旁女生累不累、重大事靠不上男的"},{"segment":165,"offsetSec":11,"group":"想学习","count":20,"reason":"很多同学打非常想拜师"},{"segment":166,"offsetSec":31,"variants":["名字要看八个方面","知道了老师","老师辛苦了","感恩老师"],"count":15,"reason":"老师说喉咙疼、光名字没法看好坏，体谅回应"},{"segment":172,"offsetSec":49,"variants":["自己喜欢最重要","福气要长久","昙花一现","懂了"],"count":15,"reason":"霞雨云短暂、希望福气长久，问是不是这个意思"},{"segment":174,"offsetSec":33,"group":"好感恩","count":20,"reason":"老师感动学员信任、责任更重，感恩回应"},{"segment":175,"offsetSec":20,"group":"想学习","count":20,"reason":"明确问有多少同学想拜师"},{"segment":176,"offsetSec":13,"group":"想学习","count":20,"reason":"先不打名字、看有多少想拜师，强互动"},{"segment":178,"offsetSec":21,"variants":["不要否定自己","要认可自己","去找班主任登记","下课就登记"],"count":20,"reason":"不要否定自己并让想报名的找班主任登记"},{"segment":179,"offsetSec":36,"variants":["想报名","去登记","认同老师","时间用在对的人身上"],"count":20,"reason":"登记截止提醒并问认不认同时间用对地方"},{"segment":180,"offsetSec":26,"group":"对","count":15,"reason":"学生自己要求学老师才教、尊重命运对不对"},{"count":20,"group":"好感恩","offsetSec":22,"reason":"老师宣布送福利并表扬认真学习，感恩回应","segment":182},{"count":20,"offsetSec":8,"reason":"老师提出取旺运微信名福利，强互动回应","segment":183,"variants":["太好了","想要旺运微信名","感恩老师","好期待","谢谢老师"]},{"count":15,"offsetSec":48,"reason":"老师布置户型图作业并确认好不好","segment":183,"variants":["好的画户型图","下课发给班主任","收到作业","一定完成","好的老师"]},{"count":15,"group":"好感恩","offsetSec":5,"reason":"老师确认微信名福利满足大家，感恩回应","segment":184},{"count":15,"offsetSec":34,"reason":"老师请同学理解评论回复不及时","segment":185,"variants":["理解老师","理解万岁","没关系老师","我们理解","老师辛苦了"]},{"count":15,"group":"对","offsetSec":42,"reason":"品字结构影响婚姻健康，老师多次对不对确认","segment":186},{"count":15,"group":"太准","offsetSec":13,"reason":"郭晶晶眼睛不好印证三金影响眼睛","segment":188},{"count":15,"group":"太准","offsetSec":18,"reason":"光磊家人过世印证字就是符的重要性","segment":191},{"count":15,"group":"太准","offsetSec":68,"reason":"张国荣操劳印证国字官灾病灾奔波操劳","segment":192},{"count":15,"group":"对","offsetSec":12,"reason":"李天一吃官司印证大字磁场承受不了","segment":193},{"count":15,"group":"好感恩","offsetSec":24,"reason":"同学称赞老师讲得好且老师说回答辛苦，感恩回应","segment":199},{"count":20,"offsetSec":22,"reason":"老师问同不同意开始讲三才五格，强互动","segment":201,"variants":["同意","同意老师讲","好同意","讲三才五格","同意不问名字了"]},{"count":20,"offsetSec":18,"reason":"老师要求算好的同学写算了或发了","segment":202,"variants":["算了","发了","我算了","已发给班主任","提前算好了"]},{"count":15,"group":"对","offsetSec":12,"reason":"空了才能装东西，老师对不对确认","segment":204},{"count":15,"offsetSec":10,"reason":"老师提醒下课找班主任要八十一数理表","segment":210,"variants":["好的找班主任要","下课去领","收到老师","不忘领81数理表","好的"]},{"count":15,"offsetSec":18,"reason":"老师问总格晚年运势重不重要","segment":221,"variants":["重要","非常重要","总格重要","晚年运势重要","是的重要"]},{"count":15,"group":"太准","offsetSec":48,"reason":"多位明星短命数字英年早逝印证知识点","segment":222},{"count":20,"offsetSec":22,"reason":"老师明确要求能听明白扣一","segment":226,"variants":["1","一","能听明白1","听明白了","1能明白"]},{"count":20,"offsetSec":14,"reason":"老师明确要求能明白扣2","segment":228,"variants":["2","二","能明白2","明白了","2能明白"]},{"count":20,"offsetSec":28,"reason":"老师明确要求能理解扣3","segment":230,"variants":["3","三","能理解3","看得懂","3能理解"]},{"count":15,"offsetSec":52,"reason":"老师强调女生帝王数不好要记住","segment":232,"variants":["记住了","女生不用帝王数","记住老师","明白了","好的记住了"]},{"count":15,"offsetSec":22,"reason":"老师提醒下课领八十一数理表对照","segment":236,"variants":["下课去领","找班主任领表","收到老师","一定对照","好的"]},{"count":20,"offsetSec":28,"reason":"老师问能否明白生肖忌字并要求扣一","segment":242,"variants":["1","一","能明白1","明白老师意思","1明白了"]},{"count":15,"group":"太准","offsetSec":20,"reason":"本命年大多不顺，老师提问引发共鸣","segment":243},{"count":15,"group":"对","offsetSec":34,"reason":"老师问是否承认其讲法最简单易懂","segment":245},{"count":20,"offsetSec":12,"reason":"老师明确要求能听明白扣个2","segment":250,"variants":["2","二","能听明白2","听明白了","2明白"]},{"count":20,"offsetSec":34,"reason":"老师明确要求能理解扣个3","segment":251,"variants":["3","三","能理解3","理解了","3能理解"]},{"count":15,"group":"对","offsetSec":12,"reason":"杜子腾读成肚子疼，音形意调确认","segment":255},{"count":15,"group":"懂","offsetSec":10,"reason":"八大要素齐全就是好名字，知识点确认","segment":258},{"count":20,"offsetSec":34,"reason":"老师明确要求回复是的确认学到要点","segment":259,"variants":["是的","是的老师","掌握了很多","不会踩坑了","是的学到了"]},{"count":15,"offsetSec":16,"reason":"老师问取名字13900贵不贵","segment":263,"variants":["不贵","一点都不贵","值得","老师水平值得","不贵老师"]},{"count":15,"offsetSec":16,"reason":"老师引导给自己鼓鼓掌","segment":265,"variants":["给自己鼓掌","鼓掌","太棒了","感恩老师","为自己点赞"]},{"count":15,"offsetSec":8,"reason":"老师问有没有同学五格有凶数需调整","segment":266,"variants":["有凶数","我的有凶数","需要调整","下课找班主任","要调整"]},{"count":15,"offsetSec":30,"reason":"老师布置明天风水课户型图作业","segment":267,"variants":["好的画户型图","今天画好发班主任","收到作业","一定主动沟通","好的老师"]},{"count":20,"offsetSec":58,"reason":"老师明确要求评论区打出我一定会很幸福，情绪强互动","segment":268,"variants":["我一定会很幸福","我一定会很幸福的","一定会很幸福","我会很幸福","好好爱自己我一定会很幸福"]},{"count":15,"offsetSec":8,"reason":"结尾情绪点为自己点亮心灯","segment":269,"variants":["为自己点亮心灯","我不孤独","好好爱自己","照亮自己的路","感恩老师"]},{"count":15,"group":"好感恩","offsetSec":42,"reason":"结尾感恩天地与同学们陪伴","segment":270},{"count":20,"group":"晚安再见","offsetSec":55,"reason":"老师晚安夜梦吉祥明天见，结尾告别","segment":270}];
+const f1PlanFired=new Set();
+function field1PlanTick(elapsed){
+  if(!CONFIG.FIELD1_PLAN||!CONFIG.FIELD1_AUTO||state.manualPaused||!state.autoStarted) return;
+  FIELD1_PLAN.forEach((p,i)=>{
+    if(f1PlanFired.has(i)) return;
+    const seg=segInfo(p.segment); if(!seg) return;
+    const at=seg.t+(p.offsetSec||0);
+    if(elapsed<at) return;
+    f1PlanFired.add(i);
+    if(elapsed-at>90){ record('field1-plan-skip-stale',{segment:p.segment,at,elapsed,reason:p.reason}); return; }
+    f1AutoQueue.push({seg:p.segment,key:'plan'+i,group:p.group||null,answers:p.variants||null,hit:p.reason,count:p.count||15,plan:true,reason:p.reason});
+    while(f1AutoQueue.length>4){ const dropped=f1AutoQueue.shift();
+      record('field1-auto-drop-stale',{segment:dropped.seg,key:dropped.key,note:'队列积压丢弃过期触发'}); }
+    record('field1-plan-queue',{segment:p.segment,offsetSec:p.offsetSec,group:p.group||null,reason:p.reason,queue:f1AutoQueue.length});
+  });
+  field1AutoPump();
+}
+window.__field1PlanTick=field1PlanTick;
 window.__field1AutoScan=field1AutoScan;
 
-connectWS(); update(); record('started',{segments:SEGMENTS.length,version:'0.4.7',autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
+connectWS(); update(); record('started',{segments:SEGMENTS.length,version:'0.5.0',autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
 window.__fieldAuditV04={state,engine,locate,SEGMENTS,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG};
 })();
