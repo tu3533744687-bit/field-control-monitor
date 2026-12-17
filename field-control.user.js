@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（第二节·逐条发送+秒过审核）
 // @namespace    marscrm-field-monitor
-// @version      0.4.5
+// @version      0.4.6
 // @description  全自动：场控2按讲课进度逐条发送 + 场控1按段自动触发+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -160,7 +160,7 @@ const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
 panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;max-width:520px;opacity:.92';
-panel.innerHTML='<span id="fm-status">场控审核 v0.4.5 启动中…</span> '+
+panel.innerHTML='<span id="fm-status">场控审核 v0.4.6 启动中…</span> '+
  '<button id="fm-pause" style="font-size:11px;padding:1px 6px">暂停</button>'+
  '<div id="fm-alert" style="color:#ffb3b3;font-weight:bold"></div>';
 document.body.appendChild(panel);
@@ -275,7 +275,9 @@ function clickPagination(index){
     if(!fmVisible(el)) return false;
     const cls=(el.className&&String(el.className))||'';
     const pcls=(el.parentElement&&String(el.parentElement.className||''))||'';
-    return /page|pagination|pager/i.test(cls+' '+pcls);
+    if(!/page|pagination|pager/i.test(cls+' '+pcls)) return false;
+    const anchor=fmBatchAnchor();
+    return anchor?fmNearBatch(el,anchor):false;
   });
   const pageBtn=cands.find(el=>(el.innerText||'').trim()===String(targetPage));
   if(pageBtn){ pageBtn.click(); record('pagination-click',{index,targetPage,via:'page-num'}); return true; }
@@ -286,26 +288,77 @@ function clickPagination(index){
 
 // v0.4.3 自愈定位：刷新后页面默认公告标签、场控2列表10条/页第1页，
 // 脚本须自行切到场控>场控2、调200条/页、翻到目标页、滚动到目标行。
+// v0.4.6 标签定位：限定页面中部区域（中间底部标签 场控/公告/数据/商品/营销，
+// 子模式 场控1..5/快捷场控），文本精确、可见、面积小，且同排邻居须含已知标签，
+// 避免误点左栏/右下观众详情等区域的同名元素。
+const FM_MAIN_TABS=['场控','公告','数据','商品','营销'];
+const FM_SUB_TABS=['场控1','场控2','场控3','场控4','快捷场控','场控5'];
+function fmInMiddle(el){
+  const r=el.getBoundingClientRect(), W=window.innerWidth||1200;
+  const cx=r.left+r.width/2;
+  return cx>W*0.15&&cx<W*0.88&&r.width<220&&r.height<80;
+}
+function fmNeighborScore(el,label){
+  // 向上找3层祖先，统计同容器内已知标签出现数（同排标签栏特征）
+  const known=FM_MAIN_TABS.includes(label)?FM_MAIN_TABS:FM_SUB_TABS;
+  let node=el,best=0;
+  for(let i=0;i<3&&node.parentElement;i++){
+    node=node.parentElement;
+    const txt=node.innerText||'';
+    if(txt.length>300) break;
+    const hit=known.filter(k=>txt.includes(k)).length;
+    if(hit>best)best=hit;
+  }
+  return best;
+}
 function fmFindExact(label){
-  return [...document.querySelectorAll('button,a,span,div,li')].filter(el=>
-    fmVisible(el)&&(el.innerText||'').trim()===label&&el.children.length<=2)
+  const cands=[...document.querySelectorAll('button,a,span,div,li')].filter(el=>
+    fmVisible(el)&&(el.innerText||'').trim()===label&&el.children.length<=2&&fmInMiddle(el));
+  if(!cands.length) return null;
+  cands.forEach(el=>{el.__fmScore=fmNeighborScore(el,label);});
+  // 优先同排邻居多的（真标签栏），其次面积小的
+  cands.sort((a,b)=>b.__fmScore-a.__fmScore||
+    (()=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
+      return ra.width*ra.height-rb.width*rb.height;})());
+  // 标签栏至少应含2个已知标签；只有一个孤立同名元素时不乱点
+  if(cands[0].__fmScore<2) return null;
+  return cands[0];
+}
+async function fmOpenSubTab(subLabel){
+  // 先点中间底部「场控」主标签，等300ms渲染子模式，再点子标签
+  const main=fmFindExact('场控');
+  if(main){ main.click(); record('ensure-tab',{label:'场控'}); await fmSleep(300); }
+  const sub=fmFindExact(subLabel);
+  if(sub){ sub.click(); record('ensure-tab',{label:subLabel}); await fmSleep(500); return true; }
+  record('ensure-tab-fail',{label:subLabel,mainFound:!!main});
+  return false;
+}
+async function ensureField2Tab(){
+  const hasList=()=>[...document.querySelectorAll('button,a,span,div')].some(el=>
+    fmVisible(el)&&(el.innerText||'').trim()==='批量发送');
+  if(hasList()) return true;
+  await fmOpenSubTab('场控2');
+  return hasList();
+}
+function fmBatchAnchor(){
+  return [...document.querySelectorAll('button,a,span,div')].filter(el=>
+    fmVisible(el)&&(el.innerText||'').trim()==='批量发送'&&el.children.length<=2)
     .sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
       return ra.width*ra.height-rb.width*rb.height;})[0]||null;
 }
-async function ensureField2Tab(){
-  // 已能看到场控2列表（有行内发送+序号）则不切，避免打断场控1发送
-  const hasList=[...document.querySelectorAll('button,a,span,div')].some(el=>
-    fmVisible(el)&&(el.innerText||'').trim()==='批量发送');
-  if(hasList) return true;
-  const tab=fmFindExact('场控');
-  if(tab){ tab.click(); record('ensure-tab',{label:'场控'}); await fmSleep(600); }
-  const tab2=fmFindExact('场控2');
-  if(tab2){ tab2.click(); record('ensure-tab',{label:'场控2'}); await fmSleep(600); }
-  return !!fmFindExact('批量发送');
+function fmNearBatch(el,anchor){
+  // 限定在场控2列表容器附近：与批量发送按钮同祖先(6层内)或纵向距离<700px且横向在中部
+  if(!anchor) return false;
+  let node=anchor;
+  for(let i=0;i<6&&node.parentElement;i++){ node=node.parentElement;
+    if(node.contains(el)) return true; }
+  const r=el.getBoundingClientRect(),a=anchor.getBoundingClientRect();
+  return Math.abs((r.top+r.height/2)-(a.top+a.height/2))<700&&fmInMiddle(el);
 }
 async function ensurePageSize200(){
-  // 原生 select：含200选项
-  const sel=[...document.querySelectorAll('select')].filter(el=>fmVisible(el))
+  const anchor=fmBatchAnchor();
+  if(!anchor){ record('ensure-pagesize-skip',{reason:'no-batch-anchor'}); return false; }
+  const sel=[...document.querySelectorAll('select')].filter(el=>fmVisible(el)&&fmNearBatch(el,anchor))
     .find(el=>[...el.options].some(o=>/200/.test(o.textContent||o.value)));
   if(sel){
     const opt=[...sel.options].find(o=>/200/.test(o.textContent||o.value));
@@ -315,17 +368,18 @@ async function ensurePageSize200(){
       record('ensure-pagesize',{via:'select',value:opt.value}); await fmSleep(600); }
     return true;
   }
-  // 自定义下拉：当前显示「10条/页」等，点击后选「200条/页」或「200」
   const cur=[...document.querySelectorAll('span,div,button,a,li')].filter(el=>
-    fmVisible(el)&&/^\d+\s*条\s*\/\s*页$/.test((el.innerText||'').trim())&&el.children.length<=2)
+    fmVisible(el)&&/^\d+\s*条\s*\/\s*页$/.test((el.innerText||'').trim())&&el.children.length<=2
+    &&fmNearBatch(el,anchor))
     .sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
       return ra.width*ra.height-rb.width*rb.height;})[0];
-  if(!cur) return false;
+  if(!cur){ record('ensure-pagesize-skip',{reason:'no-dropdown-near-batch'}); return false; }
   if(/^200/.test((cur.innerText||'').trim())) return true;
   cur.click(); record('ensure-pagesize',{via:'dropdown-open',current:(cur.innerText||'').trim()});
   await fmSleep(500);
   const opt=[...document.querySelectorAll('span,div,button,a,li')].filter(el=>
-    fmVisible(el)&&/^200\s*(条\s*\/\s*页)?$/.test((el.innerText||'').trim())&&el.children.length<=2)
+    fmVisible(el)&&/^200\s*(条\s*\/\s*页)?$/.test((el.innerText||'').trim())&&el.children.length<=2
+    &&fmNearBatch(el,anchor))
     .sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
       return ra.width*ra.height-rb.width*rb.height;})[0];
   if(opt){ opt.click(); record('ensure-pagesize',{via:'dropdown',value:'200'}); await fmSleep(700); return true; }
@@ -380,7 +434,7 @@ function update(){
   const mode=state.manualPaused?'已暂停(助手)':es.missing?'⚠缺行暂停待恢复':es.running?'自动发送中':'等待直播时长';
   const badge=(typeof rvAuditBadgeCount==='function')?rvAuditBadgeCount():null;
   const rv=(typeof rvState!=='undefined')?('｜审核'+(rvState.dryRun?'干跑':'自动')+' 待'+(badge===null?'?':badge)+' 通过'+rvState.approved+' 拒绝'+rvState.rejected+' 留审'+rvHeldCount):'';
-  $('#fm-status').textContent='v0.4.5｜'+mode+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
+  $('#fm-status').textContent='v0.4.6｜'+mode+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
    '｜已发'+es.sentCount+'｜队列'+es.queue.length+
    (nxt?'｜下一条 表'+nxt.file+' 序号'+nxt.index:'')+
    (state.currentFile?'｜当前表'+state.currentFile:'')+rv+
@@ -673,12 +727,7 @@ rvRecord('started',{dryRun:rvState.dryRun,badge:rvAuditBadgeCount()});
 updateReview();
 
 // ===== 场控1快捷：老师让扣1/扣2时，场控1随机数字人批量发送 =====
-function fmFindTab(label){
-  return [...document.querySelectorAll('button,a,span,div,li')].filter(el=>
-    fmVisible(el)&&(el.innerText||'').trim()===label&&el.children.length<=2)
-    .sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
-      return ra.width*ra.height-rb.width*rb.height;})[0]||null;
-}
+function fmFindTab(label){ return fmFindExact(label); }
 function fmSetValue(el,val){
   const proto=el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
   const setter=Object.getOwnPropertyDescriptor(proto,'value').set;
@@ -697,14 +746,13 @@ async function field1Send(text,count,trigger){
   f1Busy=true;
   const msg=t=>{ state.alertMsg=t; update(); };
   try{
-    const tab1=fmFindTab('场控1');
-    if(!tab1){ msg('⚠ 没找到场控1标签，场控1未发送「'+text+'」×'+qty); record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-tab'}); return false; }
-    tab1.click(); await fmSleep(500);
+    const opened=await fmOpenSubTab('场控1');
+    if(!opened){ msg('⚠ 没找到场控1标签，场控1未发送「'+text+'」×'+qty); record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-tab'}); return false; }
     const areas=[...document.querySelectorAll('textarea')].filter(el=>fmVisible(el));
     const area=areas[areas.length-1];
     if(!area){ msg('⚠ 场控1文本框没找到，未发送「'+text+'」×'+qty);
       record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-textarea'});
-      const t2=fmFindTab('场控2'); if(t2) t2.click(); return false; }
+      await fmOpenSubTab('场控2'); return false; }
     fmSetValue(area,text);
     const qtyInputs=[...document.querySelectorAll('input[type="number"],input:not([type])')]
       .filter(el=>fmVisible(el)&&/^\d+$/.test(el.value||''));
@@ -716,18 +764,18 @@ async function field1Send(text,count,trigger){
                   -Math.abs(b.getBoundingClientRect().top-area.getBoundingClientRect().bottom))[0];
     if(!sendBtn){ msg('⚠ 场控1发送按钮没找到，未发送「'+text+'」×'+qty);
       record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-send-btn'});
-      const t2=fmFindTab('场控2'); if(t2) t2.click(); return false; }
+      await fmOpenSubTab('场控2'); return false; }
     sendBtn.click();
     state.lastField1='「'+text.split('\n').join('/')+'」×'+qty+(trigger?'（触发:'+trigger+'）':'');
     state.field1Trigger=trigger||'';
     state.alertMsg='';
     record('field1-send',{text,qty,trigger:trigger||'',segment:state.current});
     await fmSleep(600);
-    const tab2=fmFindTab('场控2'); if(tab2) tab2.click();
+    await fmOpenSubTab('场控2');
     update(); return true;
   }catch(e){ msg('⚠ 场控1发送异常：'+e);
     record('field1-fail',{text,qty,trigger:trigger||'',reason:String(e)});
-    const t2=fmFindTab('场控2'); if(t2) t2.click(); return false;
+    await fmOpenSubTab('场控2'); return false;
   }finally{ f1Busy=false; }
 }
 window.__field1Send=field1Send;
