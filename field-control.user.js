@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（第二节·逐条发送+秒过审核）
 // @namespace    marscrm-field-monitor
-// @version      0.5.1
+// @version      0.5.2
 // @description  全自动：场控2按讲课进度逐条发送 + 场控1语义计划回复+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -749,47 +749,81 @@ async function field1Send(text,count,trigger){
   f1Busy=true;
   const msg=t=>{ state.alertMsg=t; update(); };
   const W=()=>window.innerWidth||1200;
-  // 场控1区域在页面中部；左下助理输入框（说点什么）在左栏，必须排除
   const inField1Zone=el=>{ const r=el.getBoundingClientRect(),cx=r.left+r.width/2;
     return cx>W()*0.15&&cx<W()*0.88; };
-  const findArea=()=>[...document.querySelectorAll('textarea')].filter(el=>{
-      if(!fmVisible(el)||!inField1Zone(el)) return false;
+  // v0.5.2 放宽定位：textarea+文本input全候选，中部区域只作加分不硬过滤；
+  // 排除助理框/搜索框/场控2行内框（字数计数）/纯数字数量框
+  const isRowInput=el=>{ let n=el;
+    for(let i=0;i<4&&n.parentElement;i++){ n=n.parentElement;
+      const t=(n.innerText||'').trim();
+      if(t.length>120) break;
+      if(/\d+\s*\/\s*200/.test(t)) return true; }
+    return false; };
+  const areaCandidates=()=>[...document.querySelectorAll('textarea,input')]
+    .filter(el=>{
+      if(!fmVisible(el)) return false;
+      const type=(el.getAttribute('type')||'').toLowerCase();
+      if(el.tagName==='INPUT'&&!['','text','search'].includes(type)) return false;
       const ph=el.placeholder||'';
-      if(/说点什么/.test(ph)) return false; // 助理输入框
+      if(/说点什么/.test(ph)) return false;
+      if(/搜索|关键词|昵称|手机号|账号/.test(ph)) return false;
+      if(/^\d+$/.test((el.value||'').trim())) return false;
+      if(isRowInput(el)) return false;
+      const r=el.getBoundingClientRect();
+      if(r.width<60||r.height<18) return false;
       return true;
-    }).sort((a,b)=>{
-      // 优先逗号分隔提示，其次多行大框
-      const score=el=>((/逗号|分隔|多条|每行/.test(el.placeholder||'')?10:0)
-        +el.getBoundingClientRect().height/20);
-      return score(b)-score(a);
-    })[0]||null;
+    }).map(el=>{
+      const ph=el.placeholder||'', r=el.getBoundingClientRect();
+      let score=0;
+      if(/逗号|分隔|多条|每行|多行|互动|发送内容|输入内容|回复内容/.test(ph)) score+=50;
+      if(el.tagName==='TEXTAREA') score+=30;
+      if(inField1Zone(el)) score+=20;
+      score+=Math.min(20,r.width*r.height/8000);
+      return {el,score,ph:ph.slice(0,40),left:Math.round(r.left),top:Math.round(r.top),
+        w:Math.round(r.width),h:Math.round(r.height),tag:el.tagName};
+    }).sort((a,b)=>b.score-a.score);
+  const findArea=()=>{ const c=areaCandidates(); return c.length?c[0].el:null; };
   try{
     const opened=await fmOpenSubTab('场控1');
     if(!opened){ msg('⚠ 没找到场控1标签，场控1未发送「'+text+'」×'+qty); record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-tab'}); return false; }
-    await fmSleep(400);
-    let area=findArea();
-    if(!area){ // 再等渲染重试一次
-      await fmSleep(600); area=findArea(); }
+    // 等面板渲染：轮询最多3秒，1.5秒无候选再点一次场控1标签
+    let area=null, cands=[];
+    for(let waited=0;waited<=3000;waited+=300){
+      cands=areaCandidates();
+      if(cands.length){ area=cands[0].el; break; }
+      if(waited===1500){ const t=fmFindExact('场控1'); if(t)t.click(); }
+      await fmSleep(300);
+    }
+    record('field1-area-candidates',{count:cands.length,
+      top:cands.slice(0,5).map(c=>({tag:c.tag,ph:c.ph,left:c.left,top:c.top,w:c.w,h:c.h,score:Math.round(c.score)}))});
     if(!area){ msg('⚠ 场控1文本框没找到（已排除助理输入框），未发送「'+text+'」×'+qty);
       record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-field1-textarea',
-        textareas:[...document.querySelectorAll('textarea')].filter(el=>fmVisible(el))
-          .map(el=>(el.placeholder||'').slice(0,30)+'@'+Math.round(el.getBoundingClientRect().left))});
+        textareas:[...document.querySelectorAll('textarea,input')].filter(el=>fmVisible(el))
+          .map(el=>el.tagName+':'+(el.placeholder||'').slice(0,30)+'@'+Math.round(el.getBoundingClientRect().left))});
       await fmOpenSubTab('场控2'); return false; }
     const ar=area.getBoundingClientRect();
     record('field1-area',{placeholder:(area.placeholder||'').slice(0,40),
       left:Math.round(ar.left),top:Math.round(ar.top),w:Math.round(ar.width),h:Math.round(ar.height)});
     fmSetValue(area,text);
     // 数量输入：场控1区域内、靠近文本框的数字输入
-    const qtyInputs=[...document.querySelectorAll('input[type="number"],input:not([type])')]
-      .filter(el=>fmVisible(el)&&inField1Zone(el)&&/^\d+$/.test(el.value||''))
-      .sort((a,b)=>Math.abs(fmCenterY(a)-fmCenterY(area))-Math.abs(fmCenterY(b)-fmCenterY(area)));
+    const qtyInputs=[...document.querySelectorAll('input')]
+      .filter(el=>{ if(!fmVisible(el)||el===area) return false;
+        const type=(el.getAttribute('type')||'').toLowerCase();
+        if(!['','number','text'].includes(type)) return false;
+        return /^\d+$/.test((el.value||'').trim())||/数量|条数|人数/.test(el.placeholder||''); })
+      .sort((a,b)=>(inField1Zone(b)-inField1Zone(a))||
+        Math.abs(fmCenterY(a)-fmCenterY(area))-Math.abs(fmCenterY(b)-fmCenterY(area)));
+    record('field1-qty-candidates',{count:qtyInputs.length});
     if(qtyInputs.length) fmSetValue(qtyInputs[0],String(qty));
     await fmSleep(200);
     // 发送按钮：场控1区域内、靠近文本框，排除助理区发送
-    const sendBtn=[...document.querySelectorAll('button,a,span,div')].filter(el=>
-      fmVisible(el)&&(el.innerText||'').trim()==='发送'&&inField1Zone(el)&&el.children.length<=2)
-      .sort((a,b)=>(Math.abs(fmCenterY(a)-fmCenterY(area))+Math.abs(a.getBoundingClientRect().left-ar.left)/4)
-                  -(Math.abs(fmCenterY(b)-fmCenterY(area))+Math.abs(b.getBoundingClientRect().left-ar.left)/4))[0];
+    const sendCands=[...document.querySelectorAll('button,a,span,div')].filter(el=>
+      fmVisible(el)&&/^(发送|立即发送|确认发送)$/.test((el.innerText||'').trim())&&el.children.length<=2)
+      .sort((a,b)=>((inField1Zone(b)?0:400)-(inField1Zone(a)?0:400))+
+        (Math.abs(fmCenterY(a)-fmCenterY(area))+Math.abs(a.getBoundingClientRect().left-ar.left)/4)
+       -(Math.abs(fmCenterY(b)-fmCenterY(area))+Math.abs(b.getBoundingClientRect().left-ar.left)/4));
+    record('field1-send-candidates',{count:sendCands.length});
+    const sendBtn=sendCands[0];
     if(!sendBtn){ msg('⚠ 场控1发送按钮没找到，未发送「'+text+'」×'+qty);
       record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-field1-send-btn'});
       await fmOpenSubTab('场控2'); return false; }
@@ -819,7 +853,7 @@ window.__field1Send=field1Send;
 // 场控1模板（用户2026-12-17提供，16组逗号变体）：按组随机多行填入批量发送，避免单一词。
 const FIELD1_TEMPLATES=[
   ['问好',['老师好','晚上好','老师晚上好','大家好']],
-  ['准',['准','很准','太准了','非常准']],
+  ['准',['准','很准','太准了','太准']],
   ['对',['对','对的','是','是的','没错']],
   ['太准',['准','很准','太准了','太准']],
   ['懂',['懂','懂了','听懂','能听懂','明白了','能']],
@@ -962,6 +996,6 @@ function field1PlanTick(elapsed){
 window.__field1PlanTick=field1PlanTick;
 window.__field1AutoScan=field1AutoScan;
 
-connectWS(); update(); record('started',{segments:SEGMENTS.length,version:'0.5.1',autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
+connectWS(); update(); record('started',{segments:SEGMENTS.length,version:'0.5.2',autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
 window.__fieldAuditV04={state,engine,locate,SEGMENTS,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG};
 })();
