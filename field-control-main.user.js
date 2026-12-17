@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.13
+// @version      0.6.14
 // @description  场控1/场控2/审核三者完全解耦、各自独立开始/暂停互不影响，默认全暂停；场控1/2共用标签页音频ASR定位（本地静音），直播时长只兜底；双课程切换+场控1引导发送+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/watchafter*
 // @match        https://assistant.marscrm.cn/*
@@ -19,7 +19,7 @@ if (window.__fieldAuditV04) { try{ var _p=document.getElementById('field-audit-p
   else if(document.body){ var _d=document.createElement('div'); _d.id='fm-panel-missing-tip';
     _d.textContent='场控插件已注入但面板丢失，请刷新场控页'; _d.style.cssText='position:fixed;left:8px;bottom:8px;z-index:2147483647;background:#7a1f1f;color:#fff;font-size:12px;padding:6px 10px;border-radius:6px;max-width:calc(100vw - 16px);box-sizing:border-box';
     document.body.appendChild(_d); setTimeout(function(){_d.remove();},15000); } }catch(e){} return; }
-const SCRIPT_VERSION='0.6.13';
+const SCRIPT_VERSION='0.6.14';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.6.5：场控1/场控2/审核三者解耦，打开页面默认全暂停，状态栏各自独立开始/暂停
@@ -843,7 +843,7 @@ const rvHeldLogged = new Map(); // key -> 上次记录留审时的公屏频次�
 // v0.6.8 用户规则「待审核的积压过久就直接拒绝」：
 // 待审核消息首次被脚本见到后超过 60 秒仍未自动通过（主要是中性留审），直接拒绝清积压；
 // 正面秒过、负面秒拒不受影响。key=内容+发送时间签名，与 rvActed 去重口径一致，行残留不重复点。
-const RV_TIMEOUT_MS = 60000;
+const RV_TIMEOUT_MS = 30000;
 const rvFirstSeen = new Map(); // key -> 首次见到时间戳
 function rvMarkSeen(items, now) {
   items.forEach((it) => { if (!rvFirstSeen.has(it.key)) rvFirstSeen.set(it.key, now); });
@@ -1008,7 +1008,7 @@ async function rvTickInner(source) {
   const judged = fresh.map((it) => {
     const j = rvClassifyWithContext(it.content, counts);
     // 积压超过 60 秒仍未通过的中性留审消息直接拒绝；正面/负面判定不变
-    if (j.decision === 'hold' && expired.has(it.key)) return { it, decision: 'reject', reason: 'timeout-60s' };
+    if (j.decision === 'hold' && expired.has(it.key)) return { it, decision: 'reject', reason: 'timeout-30s' };
     return { it, ...j };
   });
   const classified = judged.map((j) => ({ text: j.it.content, key: j.it.key, decision: j.decision, reason: j.reason }));
@@ -1020,7 +1020,7 @@ async function rvTickInner(source) {
   const t0 = performance.now();
   try {
     const byDecision = (d) => judged.filter((j) => j.decision === d).map((j) => j.it);
-    const timedOut = judged.filter((j) => j.reason === 'timeout-60s');
+    const timedOut = judged.filter((j) => j.reason === 'timeout-30s');
     if (timedOut.length) rvRecord('timeout-reject', { n: timedOut.length, timeoutMs: RV_TIMEOUT_MS, texts: timedOut.map((j) => j.it.content) });
     await rvActOn(byDecision('reject'), 'reject'); // 超时拒绝与负面拒绝同批点击，计数计入拒绝
     await rvActOn(byDecision('approve'), 'approve');
