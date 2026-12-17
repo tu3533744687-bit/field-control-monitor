@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（第二节·逐条发送+秒过审核）
 // @namespace    marscrm-field-monitor
-// @version      0.5.5
-// @description  全自动：场控2按讲课进度逐条发送 + 场控1语义计划回复+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
+// @version      0.5.6
+// @description  打开页面默认已暂停，点状态栏「开始」后全自动：场控2按讲课进度逐条发送 + 场控1语义计划回复+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
 // @grant        none
@@ -12,10 +12,10 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.5.5';
+const SCRIPT_VERSION='0.5.6';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
-  AUTO_START:true,          // 页面加载后自动跟段并逐条发送，无需点开始
+  AUTO_START:false,         // v0.5.6：打开页面默认不自动开始，状态栏显示已暂停，点「开始」才发送场控1/2/审核
   // 注意：正式直播是否开启自动审核，仍由用户当次决定。
   // 默认 true 仅因当前是测试房验证；正式场次开播前须按用户当次指令改此配置。
   AUTO_REVIEW:true,
@@ -158,12 +158,12 @@ next(){ return st.queue[0]||null;}
 // ===PURE-LOGIC-END===
 
 // ===== DOM 适配层（场控页）=====
-const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:false,waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false};
+const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:true,userStarted:false,waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false};
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
 panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;max-width:520px;opacity:.92';
-panel.innerHTML='<span id="fm-status">场控审核 v0.5.5 启动中…</span> '+
- '<button id="fm-pause" style="font-size:11px;padding:1px 6px">暂停</button> '+
+panel.innerHTML='<span id="fm-status">场控审核 v0.5.6 已暂停（点开始发送）</span> '+
+ '<button id="fm-pause" style="font-size:11px;padding:1px 6px">开始</button> '+
  '<button id="fm-hide" style="font-size:11px;padding:1px 6px">隐藏</button>'+
  '<div id="fm-alert" style="color:#ffb3b3;font-weight:bold"></div>';
 document.body.appendChild(panel);
@@ -447,7 +447,7 @@ function visibleRowCount(){ // 估算当前列表总数（分页文案「共 X �
 function update(){
   const seg=segInfo(state.current);
   const es=engine.state, nxt=engine.next();
-  const mode=state.manualPaused?'已暂停(助手)':es.missing?'⚠缺行暂停待恢复':es.running?'自动发送中':'等待直播时长';
+  const mode=!state.userStarted?'已暂停（点开始发送）':state.manualPaused?'已暂停(助手)':es.missing?'⚠缺行暂停待恢复':es.running?'自动发送中':'等待直播时长';
   const badge=(typeof rvAuditBadgeCount==='function')?rvAuditBadgeCount():null;
   const rv=(typeof rvState!=='undefined')?('｜审核'+(rvState.dryRun?'干跑':'自动')+' 待'+(badge===null?'?':badge)+' 通过'+rvState.approved+' 拒绝'+rvState.rejected+' 留审'+rvHeldCount):'';
   $('#fm-status').textContent='v'+SCRIPT_VERSION+'｜'+mode+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
@@ -460,7 +460,7 @@ function update(){
   if(state.waitingImport) alert='⚠ 需导入细分表'+state.waitingImport+'（助手导入后自动继续）';
   else if(es.missing) alert='⚠ 缺行：表'+es.missing.file+' 序号'+es.missing.index+' 重试3轮未找到，30秒自检自动恢复';
   $('#fm-alert').textContent=alert;
-  const pb=$('#fm-pause'); if(pb) pb.textContent=state.manualPaused?'恢复':'暂停';
+  const pb=$('#fm-pause'); if(pb) pb.textContent=!state.userStarted?'开始':state.manualPaused?'恢复':'暂停';
 }
 function listSignature(){
   const cells=[...document.querySelectorAll('td,span,div')].filter(el=>fmVisible(el)&&/^\d{1,4}$/.test((el.innerText||'').trim())&&el.children.length<=1);
@@ -479,13 +479,19 @@ function advanceTo(seg,source,detail){
   update();
 }
 function onTranscript(text,source){
+  if(!state.userStarted){ update(); return; } // 未点开始：不定位推进、不发送
   const r=locate(text,state.current);
   record('transcript',{source,text:String(text).slice(0,80),...r});
   if(r.seg>state.current) advanceTo(r.seg,source,{score:r.score});
   else update();
 }
 $('#fm-pause').addEventListener('click',()=>{
-  if(state.manualPaused){ state.manualPaused=false; record('manual-resume',{}); engine.resume(); }
+  if(!state.userStarted){ // 首次点「开始」：才启动场控1/2/审核
+    state.userStarted=true; state.manualPaused=false; record('manual-start',{durationSec:state.lastDurationSec});
+    if(!state.autoStarted&&state.lastDurationSec>0) autoStart(state.lastDurationSec);
+    // 时长未知/为0时，2秒跟随定时器读到时长后自动 autoStart
+  }
+  else if(state.manualPaused){ state.manualPaused=false; record('manual-resume',{}); engine.resume(); }
   else { state.manualPaused=true; record('manual-pause',{}); engine.pause(); }
   update();
 });
@@ -494,7 +500,7 @@ window.__fieldImportDone=function(file){
   state.currentFile=Number(file)||state.waitingImport;
   state.waitingImport=null; state.alertMsg='';
   record('import-done',{file:state.currentFile});
-  if(!state.manualPaused) engine.resume();
+  if(state.userStarted&&!state.manualPaused) engine.resume();
   update(); return state.currentFile;
 };
 // 直播时长跟随：读场次数据「直播时长 HH:MM:SS」，对齐逐字稿秒数定位段落（只前进）
@@ -518,7 +524,7 @@ setInterval(()=>{
   if(sec===null){ update(); return; }
   state.lastDurationSec=sec;
   if(typeof field1PlanTick==='function') field1PlanTick(sec+CONFIG.DURATION_OFFSET_SEC);
-  if(!state.autoStarted){ if(sec>0&&CONFIG.AUTO_START) autoStart(sec); else update(); return; }
+  if(!state.autoStarted){ if(sec>0&&(CONFIG.AUTO_START||state.userStarted)&&!state.manualPaused) autoStart(sec); else update(); return; }
   const seg=segmentAtSecond(sec+CONFIG.DURATION_OFFSET_SEC);
   if(seg>state.current) advanceTo(seg,'live-duration',{durationSec:sec});
   else update();
@@ -537,7 +543,7 @@ setInterval(()=>{
   if(es.running&&es.queue.length>0&&!state.manualPaused&&!state.waitingImport){
     if(es.paused&&es.missing){
       record('watchdog-recover',{reason:'missing-paused',sentCount:es.sentCount,queue:es.queue.length});
-      ensureField2View(es.missing.index).then(()=>{ if(!state.manualPaused) engine.resume(); });
+      ensureField2View(es.missing.index).then(()=>{ if(state.userStarted&&!state.manualPaused) engine.resume(); });
     } else if(!es.paused&&es.sentCount===state.lastWatchSent){
       record('watchdog-recover',{reason:'stuck',sentCount:es.sentCount,queue:es.queue.length});
       engine.resume();
@@ -695,6 +701,7 @@ async function rvActOn(items, action) {
 }
 
 async function rvTick(source) {
+  if (!state.userStarted || state.manualPaused) return; // 未点开始/已暂停：不审核
   if (!rvState.running || rvState.busy) return;
   const count = rvAuditBadgeCount();
   if (!count) { rvState.lastSignature = ''; return; }
@@ -947,7 +954,7 @@ const f1AutoFired=new Set();   // '段号:组key' 防重复
 const f1AutoQueue=[];          // {seg,key,group,answers,hit}
 let f1AutoLastAt=0, f1AutoTimer=null;
 function field1AutoScan(segNum){
-  if(!CONFIG.FIELD1_AUTO||state.manualPaused) return;
+  if(!CONFIG.FIELD1_AUTO||!state.userStarted||state.manualPaused) return;
   if(CONFIG.FIELD1_PLAN&&FIELD1_PLAN.some(p=>p.segment===segNum)) return; // 语义计划覆盖段，触发词不重复
   const seg=segInfo(segNum); if(!seg||!seg.x) return;
   for(const rule of FIELD1_AUTO_RULES){
@@ -970,7 +977,7 @@ function field1AutoPump(){
     f1AutoTimer=null;
     const job=f1AutoQueue.shift();
     if(!job) return;
-    if(state.manualPaused){ record('field1-auto-skip-paused',{segment:job.seg,key:job.key}); field1AutoPump(); return; }
+    if(!state.userStarted||state.manualPaused){ record('field1-auto-skip-paused',{segment:job.seg,key:job.key}); field1AutoPump(); return; }
     f1AutoLastAt=Date.now();
     const trigger=job.plan?('语义计划·第'+job.seg+'段:'+job.reason):('自动·第'+job.seg+'段「'+job.hit+'」');
     let ok=false;
