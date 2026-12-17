@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.11
+// @version      0.6.12
 // @description  场控1/场控2/审核三者完全解耦、各自独立开始/暂停互不影响，默认全暂停；场控1/2共用标签页音频ASR定位（本地静音），直播时长只兜底；双课程切换+场控1引导发送+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.11';
+const SCRIPT_VERSION='0.6.12';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.6.5：场控1/场控2/审核三者解耦，打开页面默认全暂停，状态栏各自独立开始/暂停
@@ -199,7 +199,7 @@ function fmSetHidden(hidden){
 panel.querySelector('#fm-hide').addEventListener('click',()=>fmSetHidden(true));
 fmShowBtn.addEventListener('click',()=>fmSetHidden(false));
 try{ if(localStorage.getItem('fm-panel-hidden')==='1') fmSetHidden(true); }catch(e){}
-// v0.6.11 注入稳定性：面板被页面重渲染移除时自动挂回
+// v0.6.12 注入稳定性：面板被页面重渲染移除时自动挂回
 try{ new MutationObserver(()=>{ if(!panel.isConnected&&document.body)document.body.appendChild(panel);
   if(!fmShowBtn.isConnected&&document.body)document.body.appendChild(fmShowBtn); })
   .observe(document.documentElement,{childList:true,subtree:true}); }catch(e){}
@@ -300,7 +300,7 @@ function findSeqCell(index){
       return ra.width*ra.height-rb.width*rb.height;})[0]||null;
 }
 function scrollListStep(targetIndex){
-  // v0.6.11 双向滚动：按可见序号判断方向，目标在上方就往上滚
+  // v0.6.12 双向滚动：按可见序号判断方向，目标在上方就往上滚
   const btn=[...document.querySelectorAll('button,a,span,div')].find(el=>
     fmVisible(el)&&(el.innerText||'').trim()==='发送');
   let dir=1;
@@ -505,7 +505,7 @@ function advanceTo(seg,source,detail){
   record('segment-advance',{from,to:seg,source,...detail,range:rangeText(segInfo(seg))});
   if(state.started&&f2On()){ // 场控2暂停时只推进段号不入队，恢复后从当前段发，不补旧段
     if(seg>from+1) record('segments-skipped',{from:from+1,to:seg-1,note:'跳过段消息未入队，需补发请手动跳回'});
-    // v0.6.11 队列限流：积压>80只保留最新80条，防狂跳后补发旧消息
+    // v0.6.12 队列限流：积压>80只保留最新80条，防狂跳后补发旧消息
     if(engine.state.queue.length>80){ const drop=engine.state.queue.length-80;
       engine.state.queue.splice(0,drop).forEach(it=>engine.state.queued.delete(it.global));
       record('queue-trimmed',{dropped:drop,queue:engine.state.queue.length}); }
@@ -520,7 +520,7 @@ function onTranscript(text,source){
   if(!locateOn()){ update(); return; } // 场控1/2都暂停：不定位推进、不发送（审核不受影响）
   if(f1On()&&typeof field1GuideScan==='function') field1GuideScan(text); // 场控1独立：明确引导立即DOM发送
   const r=locate(text,state.current);
-  // v0.6.11 防段号狂跳：大跳>15段须连续两次转写一致(±3段)或高分>=0.65才确认
+  // v0.6.12 防段号狂跳：大跳>15段须连续两次转写一致(±3段)或高分>=0.65才确认
   if(state.autoStarted&&r.seg>state.current+15&&r.score<0.65){
     const p=state.pendingJump;
     if(p&&Math.abs(p.seg-r.seg)<=3){ state.pendingJump=null; record('jump-confirmed',{seg:r.seg,score:r.score}); }
@@ -739,7 +739,7 @@ function connectWS(){
     ws.onopen=()=>{ state.ws='已连接 ws://127.0.0.1:8765'; state.asrConnected=true; wsRetry=0; record('asr-connected',{}); update(); };
     ws.onmessage=ev=>{ try{ const m=JSON.parse(ev.data); if(m.type==='transcript'&&m.text) onTranscript(m.text,'asr'); }catch(e){} };
     ws.onclose=()=>{ state.ws='未连接（助手未启动时正常）'; if(state.asrConnected)record('asr-disconnected',{note:'时长兜底恢复'}); state.asrConnected=false; update();
-      wsRetry++; setTimeout(connectWS,Math.min(30000,3000+wsRetry*2000)); }; // v0.6.11 无限退避重连
+      wsRetry++; setTimeout(connectWS,Math.min(30000,3000+wsRetry*2000)); }; // v0.6.12 无限退避重连
     ws.onerror=()=>{ try{ws.close();}catch(e){} };
   }catch(e){ state.ws='连接失败'; update(); }
 }
@@ -1225,7 +1225,7 @@ function field1AutoScan(segNum){
 }
 function field1AutoPump(){
   if(f1AutoTimer||!f1AutoQueue.length) return;
-  const wait=Math.max(0,CONFIG.FIELD1_MIN_GAP_MS-(Date.now()-f1AutoLastAt));
+  const gap=(f1AutoQueue[0]&&f1AutoQueue[0].guide)?3000:CONFIG.FIELD1_MIN_GAP_MS; const wait=Math.max(0,gap-(Date.now()-f1AutoLastAt)); // v0.6.12 引导立即发
   f1AutoTimer=setTimeout(async ()=>{
     f1AutoTimer=null;
     const job=f1AutoQueue.shift();
@@ -1291,28 +1291,34 @@ window.__field1PlanTick=field1PlanTick;
 // ASR转写听到老师明确引导学员回答才立即DOM填变体发送，不用鼠标；计划仅参考。
 const f1GuideLast=new Map();
 function field1GuideVariants(x){
-  const known={'有':['有','有的','有啊'],'对':['对','对的','是','是的','没错'],'是':['是','是的','对','对的'],'懂':['懂','懂了','听懂','明白了'],'明白':['明白','明白了','懂了'],'准':['准','很准','太准了','太准'],'好':['好','好的','太好了','谢谢老师'],'想':['想','想学习','非常想'],'能':['能','能的','可以'],'可以':['可以','能','没问题'],'收到':['收到','收到了','好的'],'认同':['认同','非常认同','对']};
+  const known={'有':['有','有的','有啊'],'对':['对','对的','是','是的','没错'],'是':['是','是的','对','对的'],'懂':['懂','懂了','听懂','明白了'],'明白':['明白','明白了','懂了'],'准':['准','很准','太准了','太准'],'好':['好','好的','太好了','谢谢老师'],'想':['想','想学习','非常想'],'能':['能','能的','可以'],'可以':['可以','能','没问题'],'收到':['收到','收到了','好的'],'认同':['认同','非常认同','对'],'理解':['理解','理解了','明白了'],'同意':['同意','同意老师'],'重要':['重要','非常重要'],'听到':['听到','听得到','声音正常'],'是的':['是的','是的老师','对']};
   if(known[x]) return known[x];
   if(/^\d+$/.test(x)) return [x];
   return [x,x+'的',x+'老师'].filter((v,i,a)=>a.indexOf(v)===i);
 }
 function field1GuideScan(text){
-  if(!f1On()) return false; // 场控1暂停不发，场控2/审核不受影响
-  const t=String(text||'').replace(/\s/g,'');
+  if(!f1On()) return false;
+  let t=String(text||'').replace(/\s/g,'');
+  if(/不要(扣|回复|打)|不用(扣|回复|打)|别(扣|回复|打)|先不(扣|回复|打)/.test(t)) return false; // 防否定误发
+  t=t.replace(/靠个|口个/g,'扣个').replace(/敲个/g,'扣个'); // ASR同音纠正
+  const OBJ='([0-9]{1,3}|[一二三四五六七八九十]{1,3}|有|对|是的|是|懂|明白|理解|准|好|想|能|可以|收到|认同|同意|重要|听到|听懂|准备好了|结个善缘|趋吉避凶|我一定会很幸福)';
   const patterns=[
-    /(?:有的同学|有同学|同学们|大家|请大家|请同学们|请|来)?(?:回复|回|扣|打出|打|发)(?:一个|个|一下)?([0-9一二三四五六七八九十]{1,3}|有|对|是|懂|明白|准|好|想|能|可以|收到|认同|结个善缘|趋吉避凶)/,
-    /(?:评论区|公屏)(?:里)?(?:回复|扣|打出|打|发)(?:一个|个)?([0-9一二三四五六七八九十]{1,3}|有|对|是|懂|明白|准|好|想|能|可以|收到|认同|结个善缘|趋吉避凶)/,
-    /(?:有的同学|同学们|大家)(?:来)?回复([^\s，。！？]{1,6})/
+    new RegExp('(?:回复|回|扣|打出|打|发|刷|飘)(?:一个|个|一下)?'+OBJ),
+    new RegExp('(?:评论区|公屏)(?:里|上)?(?:回复|扣|打出|打|发|刷)(?:一个|个)?'+OBJ),
+    /(.{1,6})的(?:同学)?打\1/, // 理解的打理解
+    /(?:回复|扣|打出|打|发)[“\"「]([^”\"」]{1,10})[”\"」]/,
+    /(?:有的同学|同学们|大家)(?:来)?(?:回复|打|扣)([^\s，。！？]{1,6})/
   ];
   let x=null,hit=null;
   for(const re of patterns){ const m=t.match(re); if(m){hit=m[0]; x=m[1]; break;} }
   if(!x) return false;
-  x=x.replace(/(老师|同学们|大家)$/,'');
+  x=x.replace(/(老师|同学们|大家|吧|啊|呀)$/,'');
+  if(!x||x.length>10) return false;
   const now=Date.now();
-  if(now-(f1GuideLast.get(x)||0)<30000){ record('field1-guide-dedupe',{x,hit}); return false; }
+  if(now-(f1GuideLast.get(x)||0)<20000){ record('field1-guide-dedupe',{x,hit}); return false; }
   f1GuideLast.set(x,now);
   const answers=field1GuideVariants(x);
-  f1AutoQueue.unshift({seg:state.current,key:'guide:'+x,group:null,answers,hit,count:CONFIG.FIELD1_AUTO_COUNT||15,guide:true,reason:'老师引导回复'+x});
+  f1AutoQueue.unshift({seg:state.current,key:'guide:'+x,group:null,answers,hit,count:CONFIG.FIELD1_AUTO_COUNT||15,guide:true,at:now,reason:'老师引导回复'+x});
   record('field1-guide-queue',{x,hit,answers,segment:state.current});
   field1AutoPump();
   return true;
