@@ -50,8 +50,8 @@ let FILE_SIZES=COURSES.wanning.fileSizes;
 const norm = s => (s||'').replace(/[\s，。！？、；：,.!?;:""''「」『』（）()\[\]《》<>·…—\-~～]/g,'');
 [WANNING_SEGMENTS,ZHIYI_SEGMENTS].forEach(list=>list.forEach(s=>{ s.nx = norm(s.x);}));
 function bigrams(s){ const m=new Map(); for(let i=0;i<s.length-1;i++){const g=s.slice(i,i+2); m.set(g,(m.get(g)||0)+1);} return m;}
-function dice(a,b){ if(a.length<2||b.length<2) return a&&b&&a.includes(b)?1:0;
-const A=bigrams(a),B=bigrams(b); let hit=0,tot=0;
+function dice(a,b,preB){ if(a.length<2||b.length<2) return a&&b&&a.includes(b)?1:0;
+const A=bigrams(a),B=preB||bigrams(b); let hit=0,tot=0;
 A.forEach((v,k)=>{tot+=v; hit+=Math.min(v,B.get(k)||0);});
 return tot?hit/tot:0;} // 覆盖率评分
 // 转写定位：窗口搜索+全段兜底，进度只前进（回退信号忽略），跳段允许
@@ -61,12 +61,12 @@ let best=null;
 let lo=Math.max(0,current-3), hi=Math.min(SEGMENTS.length,current+40);
 for(let i=lo;i<hi;i++){
 const s=SEGMENTS[i];
-let score=dice(q,s.nx);
+let score=dice(q,s.nx,s.bg);
 if(s.nx.includes(q.slice(0,Math.min(20,q.length)))) score=Math.max(score,0.9);
 if(!best||score>best.score) best={seg:s.s,score};
 }
 if(!best||best.score<0.35){
-for(let i=0;i<SEGMENTS.length;i++){ const s=SEGMENTS[i]; let score=dice(q,s.nx);
+for(let i=0;i<SEGMENTS.length;i++){ const s=SEGMENTS[i]; let score=dice(q,s.nx,s.bg);
 if(s.nx.includes(q.slice(0,Math.min(20,q.length)))) score=Math.max(score,0.9);
 if(!best||score>best.score) best={seg:s.s,score};}}
 if(!best||best.score<0.35) return {seg:current,score:best?best.score:0,reason:'no-match'};
@@ -169,6 +169,22 @@ log('engine-stop',{dropped,sentCount:st.sentCount}); onUpdate();},
 next(){ return st.queue[0]||null;}
 };
 }
+// v0.6.14 预热：空闲分片预计算全部段落bigram，首条ASR转写定位不再现算
+let fmPrewarmDone=false;
+function fmPrewarmLocate(){
+  const lists=[WANNING_SEGMENTS,ZHIYI_SEGMENTS]; let li=0,idx=0;
+  const step=()=>{
+    const t0=Date.now();
+    while(li<lists.length&&Date.now()-t0<8){
+      const list=lists[li];
+      while(idx<list.length&&Date.now()-t0<8){ const sg=list[idx++]; if(!sg.bg)sg.bg=bigrams(sg.nx||''); }
+      if(idx>=list.length){ li++; idx=0; }
+    }
+    if(li<lists.length){ (window.requestIdleCallback||((f)=>setTimeout(f,50)))(step); }
+    else { fmPrewarmDone=true; try{console.log('[field-monitor] prewarm-locate-done');}catch(e){} }
+  };
+  (window.requestIdleCallback||((f)=>setTimeout(f,50)))(step);
+}
 // ===PURE-LOGIC-END===
 
 // ===== DOM 适配层（场控页）=====
@@ -185,7 +201,8 @@ function fmDomLock(fn){ const p=fmDomChain.then(()=>fn(),()=>fn()); fmDomChain=p
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
 panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:2147483647;background:rgba(16,42,67,.88);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;width:max-content;max-width:min(520px,calc(100vw - 16px));max-height:42vh;overflow:auto;box-sizing:border-box;word-break:break-word;overflow-wrap:anywhere;opacity:.95';
-panel.innerHTML='<span id="fm-status" style="display:block;word-break:break-word">场控审核 v0.6.13 三模块默认全暂停，各自独立开关</span>'+
+panel.title='星炎云场控+审核一体化 v'+SCRIPT_VERSION;
+panel.innerHTML='<span id="fm-status" style="display:block;word-break:break-word">场控审核 v'+SCRIPT_VERSION+' 三模块默认全暂停，各自独立开关</span>'+
  '<button id="fm-f1" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">场控1开始</button> '+
  '<button id="fm-f2" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">场控2开始</button> '+
  '<button id="fm-rv" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">审核开始</button> '+
@@ -200,7 +217,7 @@ if(!panel.isConnected){ var fmMountTries=0; var fmMountTimer=setInterval(functio
   try{ document.addEventListener('DOMContentLoaded',fmMountPanel); }catch(e){} }
 // 隐藏状态栏：点击「隐藏」后只剩一个小「显示」按钮，再点恢复；状态记住，刷新不弹回
 const fmShowBtn=document.createElement('button');
-fmShowBtn.id='fm-show'; fmShowBtn.textContent='显示';
+fmShowBtn.id='fm-show'; fmShowBtn.textContent='显示 v'+SCRIPT_VERSION; fmShowBtn.title='场控审核 v'+SCRIPT_VERSION;
 fmShowBtn.style.cssText='position:fixed;left:8px;bottom:8px;z-index:2147483647;max-width:calc(100vw - 16px);box-sizing:border-box;background:rgba(16,42,67,.82);color:#fff;border:none;padding:3px 8px;border-radius:6px;font-size:11px;opacity:.92;display:none;cursor:pointer';
 fmMountPanel();
 function fmSetHidden(hidden){
@@ -254,6 +271,29 @@ function fmVisible(el){
   return cs.display!=='none'&&cs.visibility!=='hidden'&&cs.opacity!=='0';
 }
 function fmCenterY(el){ const r=el.getBoundingClientRect(); return r.top+r.height/2; }
+// v0.6.14 公屏滚动最新：左侧互动区滚动容器滚到底，保证看到/统计到最新消息
+let fmPublicScrollAt=0;
+function fmScrollPublicLatest(force){
+  try{
+    const now=Date.now(); if(!force&&now-fmPublicScrollAt<1500)return false; fmPublicScrollAt=now;
+    const W=window.innerWidth||1200; let best=null,bestScore=0;
+    for(const el of document.querySelectorAll('div,ul,section')){
+      if(panel.contains(el))continue;
+      const r=el.getBoundingClientRect();
+      if(r.left>=W*0.32||r.width<80||r.height<80)continue;
+      if(el.scrollHeight<=el.clientHeight+20)continue;
+      const oy=getComputedStyle(el).overflowY;
+      if(oy!=='auto'&&oy!=='scroll')continue;
+      const score=el.scrollHeight*r.width;
+      if(score>bestScore){bestScore=score;best=el;}
+    }
+    if(!best)return false;
+    const gap=best.scrollHeight-best.scrollTop-best.clientHeight;
+    if(gap>4){ best.scrollTop=best.scrollHeight; record('public-scroll-latest',{gap:Math.round(gap)}); return true; }
+    return false;
+  }catch(e){ return false; }
+}
+window.__fmScrollPublicLatest=fmScrollPublicLatest;
 function findRowButton(index){
   const target=String(index);
   // 序号单元格候选：文本精确等于序号，优先叶子/小面积元素（单元格而非整行容器）
@@ -698,30 +738,51 @@ function fmEnsureLocate(){ // 场控1或场控2开始时确保音频/定位（�
 $('#fm-f1').addEventListener('click',()=>{
   state.modules.field1.on=!f1On(); fmSyncLegacy();
   record(f1On()?'field1-start':'field1-pause',{field2:f2On(),review:rvOn()});
-  if(f1On()){ fmEnsureLocate();
-    if(!f2On()) fmDomLock(()=>fmOpenSubTab('场控1')).catch(()=>{}); // 预热场控1面板，引导来时少等渲染
+  if(f1On()){ state.alertMsg='场控1预热中…'; fmEnsureLocate(); fmScrollPublicLatest(true);
+    if(!f2On()) fmDomLock(async()=>{ // 预热场控1面板，引导来时少等渲染
+      const t0=Date.now(); await fmOpenSubTab('场控1');
+      let ready=false;
+      for(let w=0;w<=2000;w+=100){
+        ready=[...document.querySelectorAll('textarea,input')].some(el=>fmVisible(el)&&!/说点什么|搜索|关键词/.test(el.placeholder||''));
+        if(ready)break; await fmSleep(100);
+      }
+      record('field1-prewarm',{ready,ms:Date.now()-t0,locatePrewarmed:fmPrewarmDone});
+      if(f1On()){ state.alertMsg=ready?'':'⚠ 场控1预热未找到文本框，引导发送时会再重试'; update(true); }
+    }).catch(()=>{});
+    else if(state.alertMsg==='场控1预热中…') state.alertMsg='';
   }
-  else { try{f1AutoQueue.length=0;}catch(e){} } // 暂停丢弃排队引导，不补发；不影响场控2/审核
+  else { // 4 停止反馈：清队列+清定时器+状态栏明说已停止
+    let dropped=0; try{dropped=f1AutoQueue.length; f1AutoQueue.length=0;}catch(e){}
+    try{ if(f1AutoTimer){clearTimeout(f1AutoTimer); f1AutoTimer=null;} }catch(e){}
+    state.alertMsg='场控1已停止'+(dropped?'，丢弃排队'+dropped+'条不补发':'')+'（场控2/审核不受影响）';
+    record('field1-stopped-feedback',{dropped});
+  }
   update();
 });
 $('#fm-f2').addEventListener('click',()=>{
   state.modules.field2.on=!f2On(); fmSyncLegacy();
   record(f2On()?'field2-start':'field2-pause',{field1:f1On(),review:rvOn()});
-  if(f2On()){
+  if(f2On()){ if(state.alertMsg.indexOf('场控2已停止')===0)state.alertMsg='';
     fmEnsureLocate();
     if(state.autoStarted){ // 定位已在跑：从当前段入队发送，不补暂停期间旧段
       const items=expandSegment(state.current);
       if(items.length&&state.currentFile===null) state.currentFile=items[0].file;
       engine.enqueue(items); engine.start();
     }
-  } else engine.pause(); // 只停场控2发送，场控1/审核继续
+  } else { engine.pause(); // 只停场控2发送，场控1/审核继续
+    state.alertMsg='场控2已停止，队列保留'+engine.state.queue.length+'条不再发送（场控1/审核不受影响）';
+    record('field2-stopped-feedback',{queue:engine.state.queue.length,sent:engine.state.sentCount}); }
   update();
 });
 $('#fm-rv').addEventListener('click',()=>{
   state.modules.review.on=!rvOn();
   try{ rvState.running=rvOn(); rvState.dryRun=false; rvState.lastSignature=''; }catch(e){}
   record(rvOn()?'review-start':'review-pause',{field1:f1On(),field2:f2On()});
-  if(rvOn()&&typeof rvTick==='function') rvTick('manual-start'); // 审核独立运行，不依赖音频/定位/场控
+  if(rvOn()){ if(state.alertMsg.indexOf('审核已停止')===0)state.alertMsg=''; fmScrollPublicLatest(true);
+    if(typeof rvTick==='function') rvTick('manual-start'); } // 审核独立运行，不依赖音频/定位/场控
+  else { let ap=0,rj=0; try{ap=rvState.approved;rj=rvState.rejected;}catch(e){}
+    state.alertMsg='审核已停止（本次通过'+ap+' 拒绝'+rj+'，场控1/2不受影响）';
+    record('review-stopped-feedback',{approved:ap,rejected:rj}); }
   update();
 });
 window.__fmModules={get field1(){return f1On();},get field2(){return f2On();},get review(){return rvOn();},
@@ -937,6 +998,7 @@ function rvClassify(text) {
 // 公屏上下文：统计审核区之外（左侧公屏）最近出现的短文本频次。
 // 待审核中性词若与公屏高频内容完全一致（如公屏全是「1」、待审核也是「1」），视为跟队互动，通过。
 function rvPublicCounts() {
+  try{ fmScrollPublicLatest(); }catch(e){}
   const root = rvFindAuditRoot();
   const counts = new Map();
   const els = document.querySelectorAll('div, span, p, li');
@@ -1066,7 +1128,9 @@ async function field1SendInner(text,count,trigger){
   // 场控1文本框提示为逗号分隔变体，换行会被合并，统一转逗号
   text=[...new Set(String(text==null?'':text).split(/[\n,，、]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(v=>v&&v.length<=30))].join(',');
   const qty=Math.min(300,Math.max(1,Number(count)||15));
-  if(!text) return false;
+  if(!text){ // v0.6.14 空文本校验：明说未发送，不静默失败、不点发送按钮
+    state.alertMsg='⚠ 场控1文本为空，未发送'; record('field1-empty-text',{trigger:trigger||'',count:count||null});
+    update(true); return false; }
   if(f1Busy){ record('field1-busy',{text,qty,trigger:trigger||''}); return false; }
   f1Busy=true;
   const msg=t=>{ state.alertMsg=t; update(); };
@@ -1144,6 +1208,7 @@ async function field1SendInner(text,count,trigger){
       qtyReadback=(qtyInputs[0].value||'').trim(); }
     record('field1-qty',{qty,qtyReadback,found:qtyInputs.length>0});
     if(qtyReadback!==String(qty)){ msg('⚠ 场控1数量未确认（目标'+qty+'，读回'+qtyReadback+'），未发送'); record('field1-fail',{text,qty,qtyReadback,trigger:trigger||'',reason:'qty-readback'}); return false; }
+    if(!(area.value||'').trim()){ msg('⚠ 场控1文本框为空，未发送'); record('field1-fail',{text,qty,trigger:trigger||'',reason:'empty-area-before-send'}); return false; }
     if((area.value||'').trim()!==text.trim()){ msg('⚠ 场控1变体未确认填入，未发送'); record('field1-fail',{text,qty,got:(area.value||'').slice(0,80),trigger:trigger||'',reason:'variant-readback'}); return false; }
     // 发送按钮：场控1区域内、靠近文本框，排除助理区发送
     const sendCands=[...document.querySelectorAll('button,a,span,div')].filter(el=>
@@ -1310,6 +1375,9 @@ function field1AutoPump(){
     if(!job) return;
     if(job.guide&&job.at&&Date.now()-job.at>20000){ record('field1-guide-drop-stale',{key:job.key,ageMs:Date.now()-job.at,note:'错过窗口不补发'}); field1AutoPump(); return; }
     if(!f1On()){ record('field1-auto-drop-paused',{segment:job.seg,key:job.key,note:'场控1暂停丢弃不补发'}); field1AutoPump(); return; }
+    if(!job.group&&!(Array.isArray(job.answers)&&job.answers.some(a=>String(a||'').trim()))){
+      record('field1-auto-empty-skip',{segment:job.seg,key:job.key}); state.alertMsg='⚠ 场控1排队内容为空，已跳过未发送';
+      update(true); field1AutoPump(); return; }
     f1AutoLastAt=Date.now(); state.lastField1At=Date.now();
     const trigger=job.plan?('语义计划·第'+job.seg+'段:'+job.reason):('自动·第'+job.seg+'段「'+job.hit+'」');
     let ok=false;
@@ -1396,7 +1464,8 @@ function field1GuideScan(text){
   const now=Date.now();
   if(now-(f1GuideLast.get(x)||0)<20000){ record('field1-guide-dedupe',{x,hit}); return false; }
   f1GuideLast.set(x,now);
-  const answers=field1GuideVariants(x);
+  const answers=field1GuideVariants(x).filter(a=>String(a||'').trim());
+  if(!answers.length){ record('field1-guide-empty',{x,hit}); return false; }
   f1AutoQueue.unshift({seg:state.current,key:'guide:'+x,group:null,answers,hit,count:CONFIG.FIELD1_AUTO_COUNT||15,guide:true,at:now,reason:'老师引导回复'+x});
   record('field1-guide-queue',{x,hit,answers,segment:state.current});
   field1AutoPump();
@@ -1408,6 +1477,7 @@ window.__field1GuideScan=field1GuideScan;
 const FM_PUBLIC_REPLIES=new Set(['1','2','3','4','有','对','是的','准','懂','明白','理解','想','收到','能','好','认同','同意','重要','听到','准备好了']);
 let fmPublicBaseline=null;
 function fmPublicCounts(){
+  fmScrollPublicLatest();
   const W=window.innerWidth||1200, counts=new Map();
   [...document.querySelectorAll('div,span,p')].forEach(el=>{
     const r=el.getBoundingClientRect();
@@ -1417,6 +1487,7 @@ function fmPublicCounts(){
   });
   return counts;
 }
+setInterval(()=>{ if(f1On()||rvOn()) fmScrollPublicLatest(); },3000); // v0.6.14 公屏保持最新
 setInterval(()=>{
   if(!f1On()){ fmPublicBaseline=null; return; }
   const asrSilent=!state.tabAudioActive||Date.now()-state.audioRmsAt>15000||Date.now()-state.asrLastAt>30000;
@@ -1470,6 +1541,6 @@ setTimeout(fmCheckUpdate,30000);
 setInterval(fmCheckUpdate,300000);
 window.__fieldCheckUpdate=fmCheckUpdate;
 
-connectWS(); update(); record('started',{segments:SEGMENTS.length,course:state.course,version:SCRIPT_VERSION,modules:{field1:f1On(),field2:f2On(),review:rvOn()}});
-window.__fieldAuditV04={state,engine,locate,get SEGMENTS(){return SEGMENTS;},COURSES,switchCourse,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG,modules:window.__fmModules};
+fmPrewarmLocate(); connectWS(); update(true); record('started',{segments:SEGMENTS.length,course:state.course,version:SCRIPT_VERSION,modules:{field1:f1On(),field2:f2On(),review:rvOn()}});
+window.__fieldAuditV04={state,engine,locate,get prewarmDone(){return fmPrewarmDone;},scrollPublicLatest:fmScrollPublicLatest,get SEGMENTS(){return SEGMENTS;},COURSES,switchCourse,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG,modules:window.__fmModules};
 })();
