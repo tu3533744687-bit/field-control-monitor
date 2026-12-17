@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.6
+// @version      0.6.7
 // @description  场控1/场控2/审核三者完全解耦、各自独立开始/暂停互不影响，默认全暂停；场控1/2共用标签页音频ASR定位（本地静音），直播时长只兜底；双课程切换+场控1引导发送+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.6';
+const SCRIPT_VERSION='0.6.7';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.6.5：场控1/场控2/审核三者解耦，打开页面默认全暂停，状态栏各自独立开始/暂停
@@ -929,7 +929,7 @@ let f1Busy=false;
 function field1Send(text,count,trigger){ return fmDomLock(()=>field1SendInner(text,count,trigger)); }
 async function field1SendInner(text,count,trigger){
   // 场控1文本框提示为逗号分隔变体，换行会被合并，统一转逗号
-  text=String(text==null?'':text).split('\n').map(v=>v.trim()).filter(Boolean).join(',');
+  text=[...new Set(String(text==null?'':text).split(/[\n,，、]/).map(v=>v.trim().replace(/\s+/g,' ')).filter(v=>v&&v.length<=30))].join(',');
   const qty=Math.min(300,Math.max(1,Number(count)||15));
   if(!text) return false;
   if(f1Busy){ record('field1-busy',{text,qty,trigger:trigger||''}); return false; }
@@ -1003,8 +1003,13 @@ async function field1SendInner(text,count,trigger){
       .sort((a,b)=>(inField1Zone(b)-inField1Zone(a))||
         Math.abs(fmCenterY(a)-fmCenterY(area))-Math.abs(fmCenterY(b)-fmCenterY(area)));
     record('field1-qty-candidates',{count:qtyInputs.length});
-    if(qtyInputs.length){ fmSetValue(qtyInputs[0],String(qty)); await fmSleep(100);
-      if((qtyInputs[0].value||'').trim()!==String(qty)) fmSetValue(qtyInputs[0],String(qty)); }
+    let qtyReadback=null;
+    if(qtyInputs.length){ fmSetValue(qtyInputs[0],String(qty)); qtyInputs[0].dispatchEvent(new Event('blur',{bubbles:true})); await fmSleep(150);
+      if((qtyInputs[0].value||'').trim()!==String(qty)){ fmSetValue(qtyInputs[0],String(qty)); await fmSleep(150); }
+      qtyReadback=(qtyInputs[0].value||'').trim(); }
+    record('field1-qty',{qty,qtyReadback,found:qtyInputs.length>0});
+    if(qtyReadback!==String(qty)){ msg('⚠ 场控1数量未确认（目标'+qty+'，读回'+qtyReadback+'），未发送'); record('field1-fail',{text,qty,qtyReadback,trigger:trigger||'',reason:'qty-readback'}); return false; }
+    if((area.value||'').trim()!==text.trim()){ msg('⚠ 场控1变体未确认填入，未发送'); record('field1-fail',{text,qty,got:(area.value||'').slice(0,80),trigger:trigger||'',reason:'variant-readback'}); return false; }
     await fmSleep(200);
     // 发送按钮：场控1区域内、靠近文本框，排除助理区发送
     const sendCands=[...document.querySelectorAll('button,a,span,div')].filter(el=>
@@ -1018,28 +1023,44 @@ async function field1SendInner(text,count,trigger){
       record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-field1-send-btn'});
       await fmOpenSubTab('场控2'); return false; }
     const variants=text.split(',');
-    const countVar=body=>variants.reduce((n,v)=>n+(v?body.split(v).length-1:0),0);
-    const before=(document.body.innerText||''); const beforeCount=countVar(before);
-    // v0.6验证强化：多轮轮询6秒，公屏变体增量/成功提示/文本框清空三信号；3秒无信号且框未清空才补点一次
-    let cleared=false,tip=false,onScreen=false,afterCount=beforeCount,retried=false;
+    // 公屏验证只看左侧互动区（x<15%宽），按整行精确计数，避免全文含场控2列表/短词误判
+    const publicText=()=>[...document.querySelectorAll('div,span,p')]
+      .filter(el=>{const r=el.getBoundingClientRect();return fmVisible(el)&&r.left<window.innerWidth*0.16&&r.width>20&&r.width<window.innerWidth*0.2;})
+      .map(el=>(el.innerText||'').trim()).filter(t=>t&&t.length<=40).join('\n');
+    const countVar=body=>body.split('\n').filter(line=>variants.includes(line.trim())).length;
+    const beforeBody=document.body.innerText||'';
+    const beforeCount=countVar(publicText());
+    record('field1-send-click',{text,qty,qtyReadback,btnText:(sendBtn.innerText||'').trim(),btnDisabled:!!sendBtn.disabled,beforeCount});
+    if(sendBtn.disabled){ msg('⚠ 场控1发送按钮禁用，未发送'); record('field1-fail',{text,qty,trigger:trigger||'',reason:'send-btn-disabled'}); return false; }
+    // 确认弹窗：点发送后常弹「确定发送吗」，必须点确定/确认，否则等于没发（v0.6.7根因修复）
+    const findConfirm=()=>[...document.querySelectorAll('button,a,span,div')]
+      .filter(el=>fmVisible(el)&&/^(确定|确认|确定发送|确认发送|是)$/.test((el.innerText||'').trim())&&el.children.length<=2)
+      .sort((a,b)=>{const za=a.getBoundingClientRect().zIndex||0,zb=b.getBoundingClientRect().zIndex||0;
+        return (b.getBoundingClientRect().top-a.getBoundingClientRect().top);})[0]||null;
+    let cleared=false,tip=false,onScreen=false,afterCount=beforeCount,retried=false,dialogSeen=false,dialogClicked=false;
     sendBtn.click();
-    for(let waited=0;waited<=6000;waited+=600){
-      await fmSleep(600);
-      const after=(document.body.innerText||'');
-      cleared=!area.value||area.value.trim()==='';
-      tip=/发送成功/.test(after)&&!/发送成功/.test(before.slice(-2000));
-      afterCount=countVar(after); onScreen=afterCount>beforeCount;
+    // 批量15条约2条/秒+公屏延迟，验证等12秒；每轮先处理确认弹窗
+    for(let waited=0;waited<=12000;waited+=500){
+      await fmSleep(500);
+      const dlg=findConfirm();
+      if(dlg&&!dialogClicked){ dialogSeen=true; dlg.click(); dialogClicked=true;
+        record('field1-confirm-dialog',{btn:(dlg.innerText||'').trim(),waited}); await fmSleep(400); }
+      const after=document.body.innerText||'';
+      cleared=!area.isConnected||!area.value||area.value.trim()==='';
+      tip=/发送成功/.test(after)&&!/发送成功/.test(beforeBody.slice(-2000));
+      afterCount=countVar(publicText()); onScreen=afterCount>beforeCount;
       if(onScreen||tip) break;
-      if(waited>=3000&&!cleared&&!retried){ retried=true; record('field1-send-retry-click',{text,qty,trigger:trigger||''}); sendBtn.click(); }
-      if(cleared&&waited>=1800) break;
+      // 只在无弹窗、框内原文还在、按钮可用时补点一次，防重复发送
+      if(waited>=4000&&!dialogSeen&&!cleared&&!retried&&!sendBtn.disabled&&(area.value||'').trim()===text.trim()){
+        retried=true; record('field1-send-retry-click',{text,qty,trigger:trigger||''}); sendBtn.click(); }
     }
-    const ok=onScreen||tip||cleared;
+    const ok=onScreen||tip||(dialogClicked&&cleared);
     record(ok?'field1-send':'field1-send-unverified',
-      {text,qty,trigger:trigger||'',segment:state.current,cleared,tip,onScreen,beforeCount,afterCount,retried,verifiedBy:onScreen?'public-screen':tip?'tip':cleared?'cleared':'none'});
+      {text,qty,qtyReadback,trigger:trigger||'',segment:state.current,cleared,tip,onScreen,dialogSeen,dialogClicked,beforeCount,afterCount,retried,verifiedBy:onScreen?'public-screen':tip?'tip':(dialogClicked&&cleared)?'confirm+cleared':'none'});
     if(ok){ state.lastField1='「'+variants.join('/')+'」×'+qty+(trigger?'（触发:'+trigger+'）':'');
       state.field1Trigger=trigger||''; state.alertMsg=''; }
-    else msg('⚠ 场控1已点发送但未验证到公屏「'+text+'」×'+qty);
-    await fmOpenSubTab('场控2');
+    else msg('⚠ 场控1已点发送但未验证到公屏「'+text+'」×'+qty+'（弹窗:'+(dialogSeen?'有':'无')+'）');
+    if(f2On()) await fmOpenSubTab('场控2');
     update(); return ok;
   }catch(e){ msg('⚠ 场控1发送异常：'+e);
     record('field1-fail',{text,qty,trigger:trigger||'',reason:String(e)});
