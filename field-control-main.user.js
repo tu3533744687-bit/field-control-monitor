@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.10
+// @version      0.6.11
 // @description  场控1/场控2/审核三者完全解耦、各自独立开始/暂停互不影响，默认全暂停；场控1/2共用标签页音频ASR定位（本地静音），直播时长只兜底；双课程切换+场控1引导发送+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.10';
+const SCRIPT_VERSION='0.6.11';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.6.5：场控1/场控2/审核三者解耦，打开页面默认全暂停，状态栏各自独立开始/暂停
@@ -199,6 +199,10 @@ function fmSetHidden(hidden){
 panel.querySelector('#fm-hide').addEventListener('click',()=>fmSetHidden(true));
 fmShowBtn.addEventListener('click',()=>fmSetHidden(false));
 try{ if(localStorage.getItem('fm-panel-hidden')==='1') fmSetHidden(true); }catch(e){}
+// v0.6.11 注入稳定性：面板被页面重渲染移除时自动挂回
+try{ new MutationObserver(()=>{ if(!panel.isConnected&&document.body)document.body.appendChild(panel);
+  if(!fmShowBtn.isConnected&&document.body)document.body.appendChild(fmShowBtn); })
+  .observe(document.documentElement,{childList:true,subtree:true}); }catch(e){}
 const $=id=>panel.querySelector(id);
 function segInfo(n){ return SEGMENTS[n-1]; }
 function rangeText(s){ if(!s||!s.r) return '无消息';
@@ -295,14 +299,17 @@ function findSeqCell(index){
     .sort((a,b)=>{const ra=a.getBoundingClientRect(),rb=b.getBoundingClientRect();
       return ra.width*ra.height-rb.width*rb.height;})[0]||null;
 }
-function scrollListStep(){
-  // 虚拟渲染：找场控2列表的可滚动容器向下滚一屏，触发新行渲染
+function scrollListStep(targetIndex){
+  // v0.6.11 双向滚动：按可见序号判断方向，目标在上方就往上滚
   const btn=[...document.querySelectorAll('button,a,span,div')].find(el=>
     fmVisible(el)&&(el.innerText||'').trim()==='发送');
+  let dir=1;
+  if(targetIndex){ const seqs=[...document.querySelectorAll('td,span,div')].filter(el=>fmVisible(el)&&/^\d{1,4}$/.test((el.innerText||'').trim())&&el.children.length<=1).map(el=>Number(el.innerText.trim()));
+    if(seqs.length&&targetIndex<Math.min(...seqs)) dir=-1; }
   let node=btn;
   for(let i=0;i<10&&node;i++){ node=node.parentElement;
     if(node&&node.scrollHeight>node.clientHeight+40){
-      node.scrollTop+=Math.max(200,node.clientHeight*0.8); return true; } }
+      node.scrollTop+=dir*Math.max(200,node.clientHeight*0.8); return true; } }
   return false;
 }
 function clickPagination(index){
@@ -454,7 +461,7 @@ async function findRowButtonAsyncInner(index){
     await ensureField2View(index); // 切标签/调200/翻页/滚动
     const cell=findSeqCell(index);
     if(cell){ cell.scrollIntoView({block:'center'}); await fmSleep(300); }
-    else scrollListStep();
+    else scrollListStep(index);
     await fmSleep(400);
     btn=findRowButton(index);
     if(btn){ record('row-retry-ok',{index,attempt}); return btn; }
@@ -498,6 +505,10 @@ function advanceTo(seg,source,detail){
   record('segment-advance',{from,to:seg,source,...detail,range:rangeText(segInfo(seg))});
   if(state.started&&f2On()){ // 场控2暂停时只推进段号不入队，恢复后从当前段发，不补旧段
     if(seg>from+1) record('segments-skipped',{from:from+1,to:seg-1,note:'跳过段消息未入队，需补发请手动跳回'});
+    // v0.6.11 队列限流：积压>80只保留最新80条，防狂跳后补发旧消息
+    if(engine.state.queue.length>80){ const drop=engine.state.queue.length-80;
+      engine.state.queue.splice(0,drop).forEach(it=>engine.state.queued.delete(it.global));
+      record('queue-trimmed',{dropped:drop,queue:engine.state.queue.length}); }
     engine.enqueue(expandSegment(seg));
   }
   if(f1On()&&typeof field1PlanOnSegment==='function') field1PlanOnSegment(seg);
@@ -509,6 +520,12 @@ function onTranscript(text,source){
   if(!locateOn()){ update(); return; } // 场控1/2都暂停：不定位推进、不发送（审核不受影响）
   if(f1On()&&typeof field1GuideScan==='function') field1GuideScan(text); // 场控1独立：明确引导立即DOM发送
   const r=locate(text,state.current);
+  // v0.6.11 防段号狂跳：大跳>15段须连续两次转写一致(±3段)或高分>=0.65才确认
+  if(state.autoStarted&&r.seg>state.current+15&&r.score<0.65){
+    const p=state.pendingJump;
+    if(p&&Math.abs(p.seg-r.seg)<=3){ state.pendingJump=null; record('jump-confirmed',{seg:r.seg,score:r.score}); }
+    else { state.pendingJump={seg:r.seg,at:Date.now()}; record('jump-pending',{seg:r.seg,score:r.score,current:state.current}); update(); return; }
+  } else state.pendingJump=null;
   if(!state.autoStarted&&r.score>=0.35){ // ASR优先：首个可信转写定位后才启动，不用时长猜段
     state.current=Math.max(1,r.seg-1); state.started=true; state.autoStarted=true;
     record('asr-start',{segment:r.seg,score:r.score,course:state.course});
@@ -574,7 +591,7 @@ async function startTabAudio(){
     }
     tabStream=stream;
     audioTracks[0].addEventListener('ended',()=>{ state.alertMsg='⚠ 标签页音频共享已停止，时长兜底；暂停再开始场控1或场控2可重新共享'; stopTabAudio('track-ended'); });
-    tabCtx=new AudioContext();
+    tabCtx=new AudioContext(); if(tabCtx.state==='suspended')tabCtx.resume().catch(()=>{}); audioTracks[0].addEventListener('mute',()=>record('tab-audio-muted',{})); audioTracks[0].addEventListener('unmute',()=>record('tab-audio-unmuted',{}));
     tabSource=tabCtx.createMediaStreamSource(stream);
     tabProcessor=tabCtx.createScriptProcessor(4096,2,1);
     tabProcessor.onaudioprocess=e=>{
@@ -722,7 +739,7 @@ function connectWS(){
     ws.onopen=()=>{ state.ws='已连接 ws://127.0.0.1:8765'; state.asrConnected=true; wsRetry=0; record('asr-connected',{}); update(); };
     ws.onmessage=ev=>{ try{ const m=JSON.parse(ev.data); if(m.type==='transcript'&&m.text) onTranscript(m.text,'asr'); }catch(e){} };
     ws.onclose=()=>{ state.ws='未连接（助手未启动时正常）'; if(state.asrConnected)record('asr-disconnected',{note:'时长兜底恢复'}); state.asrConnected=false; update();
-      if(wsRetry<20){ wsRetry++; setTimeout(connectWS,5000); } };
+      wsRetry++; setTimeout(connectWS,Math.min(30000,3000+wsRetry*2000)); }; // v0.6.11 无限退避重连
     ws.onerror=()=>{ try{ws.close();}catch(e){} };
   }catch(e){ state.ws='连接失败'; update(); }
 }
@@ -1095,7 +1112,7 @@ async function field1SendInner(text,count,trigger){
     }
     const ok=onScreen||tip||(dialogClicked&&cleared);
     record(ok?'field1-send':'field1-send-unverified',
-      {text,qty,qtyReadback,trigger:trigger||'',segment:state.current,cleared,tip,onScreen,dialogSeen,dialogClicked,beforeCount,afterCount,retried,verifiedBy:onScreen?'public-screen':tip?'tip':(dialogClicked&&cleared)?'confirm+cleared':'none'});
+      {text,qty,qtyReadback,trigger:trigger||'',segment:state.current,cleared,tip,onScreen,dialogSeen,dialogClicked,beforeCount,afterCount,retried,verifiedBy:onScreen?'public-screen':tip?'tip':(dialogClicked&&cleared)?'confirm+cleared':'none'}); if(!onScreen&&!tip)state.alertMsg='⚠ 场控1发送未在公屏验证到，请盯公屏确认'; state.lastField1=(onScreen?'✓公屏 ':'')+text.slice(0,20);
     if(ok){ state.lastField1='「'+variants.join('/')+'」×'+qty+(trigger?'（触发:'+trigger+'）':'');
       state.field1Trigger=trigger||''; state.alertMsg=''; }
     else msg('⚠ 场控1已点发送但未验证到公屏「'+text+'」×'+qty+'（弹窗:'+(dialogSeen?'有':'无')+'）');
