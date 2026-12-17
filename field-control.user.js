@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.4
-// @description  打开页面默认已暂停，点开始选当前标签页共享音频（本地静音、不用装扩展），PCM发本地ASR助手转写定位，直播时长只兜底；双课程切换+场控1语义计划+场控2逐条发送+秒过审核。
+// @version      0.6.5
+// @description  场控1/场控2/审核三者完全解耦、各自独立开始/暂停互不影响，默认全暂停；场控1/2共用标签页音频ASR定位（本地静音），直播时长只兜底；双课程切换+场控1引导发送+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
 // @grant        none
@@ -12,13 +12,13 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.4';
+const SCRIPT_VERSION='0.6.5';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
-  AUTO_START:false,         // v0.5.6：打开页面默认不自动开始，状态栏显示已暂停，点「开始」才发送场控1/2/审核
+  AUTO_START:false,         // v0.6.5：场控1/场控2/审核三者解耦，打开页面默认全暂停，状态栏各自独立开始/暂停
   // 注意：正式直播是否开启自动审核，仍由用户当次决定。
   // 默认 true 仅因当前是测试房验证；正式场次开播前须按用户当次指令改此配置。
-  AUTO_REVIEW:true,
+  AUTO_REVIEW:false,        // v0.6.5：审核默认暂停，须单独点「审核开始」才运行，不随场控1/2启停
   DELAY_MIN_MS:1100, DELAY_MAX_MS:2200, // 平台1秒内只能发一条
   DURATION_OFFSET_SEC:0,
   WATCHDOG_MS:30000,
@@ -165,12 +165,23 @@ next(){ return st.queue[0]||null;}
 // ===PURE-LOGIC-END===
 
 // ===== DOM 适配层（场控页）=====
-const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:true,userStarted:false,waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false,course:'wanning',asrConnected:false,asrLastAt:0,locateSource:'duration',tabAudio:'未共享',tabAudioActive:false,audioWsConnected:false};
+const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:true,userStarted:false,modules:{field1:{on:false},field2:{on:false},review:{on:false}},waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false,course:'wanning',asrConnected:false,asrLastAt:0,locateSource:'duration',tabAudio:'未共享',tabAudioActive:false,audioWsConnected:false};
+// ===== v0.6.5 三模块解耦：场控1/场控2/审核各自独立开关，互不影响 =====
+// 定位(ASR/时长)是场控1/2共用服务：任一开启才推进段号；审核完全独立，不依赖定位/音频。
+const f1On=()=>!!state.modules.field1.on;
+const f2On=()=>!!state.modules.field2.on;
+const rvOn=()=>!!state.modules.review.on;
+const locateOn=()=>f1On()||f2On();
+// 场控1/2共用同一页面标签区：DOM切标签操作串行化防互相打断（只排队，不联动启停）
+let fmDomChain=Promise.resolve();
+function fmDomLock(fn){ const p=fmDomChain.then(()=>fn(),()=>fn()); fmDomChain=p.catch(()=>{}); return p; }
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
 panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;max-width:520px;opacity:.92';
-panel.innerHTML='<span id="fm-status">场控审核 v0.6.1 已暂停（点开始选标签页音频）</span> '+
- '<button id="fm-pause" style="font-size:11px;padding:1px 6px">开始</button> '+
+panel.innerHTML='<span id="fm-status">场控审核 v0.6.5 三模块默认全暂停，各自独立开关</span><br>'+
+ '<button id="fm-f1" style="font-size:11px;padding:1px 6px">场控1开始</button> '+
+ '<button id="fm-f2" style="font-size:11px;padding:1px 6px">场控2开始</button> '+
+ '<button id="fm-rv" style="font-size:11px;padding:1px 6px">审核开始</button> '+
  '<button id="fm-course" style="font-size:11px;padding:1px 6px">宛宁第二节</button> '+
  '<button id="fm-hide" style="font-size:11px;padding:1px 6px">隐藏</button>'+
  '<div id="fm-alert" style="color:#ffb3b3;font-weight:bold"></div>';
@@ -203,7 +214,9 @@ const engine=createEngine({
     return findRowButtonAsync(item.index);
   },
   clickRow:(row,item)=>{
-    row.click();
+    let b=row;
+    if(!b||!b.isConnected) b=findRowButton(item.index)||b; // 场控1切过标签时重找，防点到失效节点
+    if(b) b.click();
   },
   getDelay:()=>({min:CONFIG.DELAY_MIN_MS,max:CONFIG.DELAY_MAX_MS}),
   log:record, onUpdate:update
@@ -433,7 +446,8 @@ async function ensureField2View(index){
   return ok;
 }
 
-async function findRowButtonAsync(index){
+function findRowButtonAsync(index){ return fmDomLock(()=>findRowButtonAsyncInner(index)); }
+async function findRowButtonAsyncInner(index){
   let btn=findRowButton(index);
   if(btn) return btn;
   for(let attempt=1;attempt<=3;attempt++){
@@ -455,7 +469,7 @@ function visibleRowCount(){ // 估算当前列表总数（分页文案「共 X �
 function update(){
   const seg=segInfo(state.current);
   const es=engine.state, nxt=engine.next();
-  const mode=!state.userStarted?'已暂停（点开始发送）':state.manualPaused?'已暂停(助手)':es.missing?'⚠缺行暂停待恢复':es.running?'自动发送中':'等待直播时长';
+  const mode='场控1:'+(f1On()?'运行':'暂停')+' 场控2:'+(f2On()?(es.missing?'⚠缺行待恢复':es.running?'发送中':'等待定位'):'暂停')+' 审核:'+(rvOn()?'运行':'暂停');
   const badge=(typeof rvAuditBadgeCount==='function')?rvAuditBadgeCount():null;
   const rv=(typeof rvState!=='undefined')?('｜审核'+(rvState.dryRun?'干跑':'自动')+' 待'+(badge===null?'?':badge)+' 通过'+rvState.approved+' 拒绝'+rvState.rejected+' 留审'+rvHeldCount):'';
   $('#fm-status').textContent='v'+SCRIPT_VERSION+'｜'+COURSES[state.course].label+'｜'+mode+'｜定位:'+((state.asrConnected&&state.tabAudioActive)?'ASR优先':'时长兜底')+'｜音频:'+state.tabAudio+(state.tabAudioActive?(state.audioWsConnected?'(助手已连)':'(等助手8766)'):'')+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
@@ -468,7 +482,10 @@ function update(){
   if(state.waitingImport) alert='⚠ 需导入细分表'+state.waitingImport+'（助手导入后自动继续）';
   else if(es.missing) alert='⚠ 缺行：表'+es.missing.file+' 序号'+es.missing.index+' 重试3轮未找到，30秒自检自动恢复';
   $('#fm-alert').textContent=alert;
-  const cb=$('#fm-course'); if(cb) cb.textContent=COURSES[state.course].label+'⇄'; const pb=$('#fm-pause'); if(pb) pb.textContent=!state.userStarted?'开始':state.manualPaused?'恢复':'暂停';
+  const cb=$('#fm-course'); if(cb) cb.textContent=COURSES[state.course].label+'⇄';
+  const b1=$('#fm-f1'); if(b1) b1.textContent=f1On()?'场控1暂停':'场控1开始';
+  const b2=$('#fm-f2'); if(b2) b2.textContent=f2On()?'场控2暂停':'场控2开始';
+  const br=$('#fm-rv'); if(br) br.textContent=rvOn()?'审核暂停':'审核开始';
 }
 function listSignature(){
   const cells=[...document.querySelectorAll('td,span,div')].filter(el=>fmVisible(el)&&/^\d{1,4}$/.test((el.innerText||'').trim())&&el.children.length<=1);
@@ -479,23 +496,23 @@ function advanceTo(seg,source,detail){
   if(seg<=state.current){ update(); return; }
   const from=state.current; state.current=seg;
   record('segment-advance',{from,to:seg,source,...detail,range:rangeText(segInfo(seg))});
-  if(state.started){
+  if(state.started&&f2On()){ // 场控2暂停时只推进段号不入队，恢复后从当前段发，不补旧段
     if(seg>from+1) record('segments-skipped',{from:from+1,to:seg-1,note:'跳过段消息未入队，需补发请手动跳回'});
     engine.enqueue(expandSegment(seg));
   }
-  if(typeof field1PlanOnSegment==='function') field1PlanOnSegment(seg);
-  if(typeof field1AutoScan==='function') field1AutoScan(seg);
+  if(f1On()&&typeof field1PlanOnSegment==='function') field1PlanOnSegment(seg);
+  if(f1On()&&typeof field1AutoScan==='function') field1AutoScan(seg);
   update();
 }
 function onTranscript(text,source){
   state.asrLastAt=Date.now(); state.locateSource='asr';
-  if(!state.userStarted){ update(); return; } // 未点开始：不定位推进、不发送
-  if(typeof field1GuideScan==='function') field1GuideScan(text); // 明确引导立即DOM发送
+  if(!locateOn()){ update(); return; } // 场控1/2都暂停：不定位推进、不发送（审核不受影响）
+  if(f1On()&&typeof field1GuideScan==='function') field1GuideScan(text); // 场控1独立：明确引导立即DOM发送
   const r=locate(text,state.current);
   if(!state.autoStarted&&r.score>=0.35){ // ASR优先：首个可信转写定位后才启动，不用时长猜段
     state.current=Math.max(1,r.seg-1); state.started=true; state.autoStarted=true;
     record('asr-start',{segment:r.seg,score:r.score,course:state.course});
-    engine.start(); advanceTo(r.seg,source,{score:r.score}); return;
+    if(f2On()) engine.start(); advanceTo(r.seg,source,{score:r.score}); return;
   }
   record('transcript',{source,text:String(text).slice(0,80),...r});
   if(r.seg>state.current) advanceTo(r.seg,source,{score:r.score});
@@ -552,16 +569,16 @@ async function startTabAudio(){
     const audioTracks=stream.getAudioTracks();
     if(!audioTracks.length){
       stream.getTracks().forEach(t=>t.stop());
-      state.tabAudio='未共享音频'; state.alertMsg='⚠ 没共享到音频：点暂停再恢复，选当前标签页并勾选「共享标签页音频」；先用时长兜底';
+      state.tabAudio='未共享音频'; state.alertMsg='⚠ 没共享到音频：暂停再开始场控1或场控2，选当前标签页并勾选「共享标签页音频」；先用时长兜底';
       record('tab-audio-no-track',{}); update(); return false;
     }
     tabStream=stream;
-    audioTracks[0].addEventListener('ended',()=>{ state.alertMsg='⚠ 标签页音频共享已停止，时长兜底；点暂停再恢复可重新共享'; stopTabAudio('track-ended'); });
+    audioTracks[0].addEventListener('ended',()=>{ state.alertMsg='⚠ 标签页音频共享已停止，时长兜底；暂停再开始场控1或场控2可重新共享'; stopTabAudio('track-ended'); });
     tabCtx=new AudioContext();
     tabSource=tabCtx.createMediaStreamSource(stream);
     tabProcessor=tabCtx.createScriptProcessor(4096,2,1);
     tabProcessor.onaudioprocess=e=>{
-      if(state.manualPaused||!state.userStarted) return; // 暂停停发PCM，保留共享
+      if(!locateOn()) return; // 场控1/2都暂停才停发PCM，任一运行继续识别；保留共享
       if(!audioWs||audioWs.readyState!==WebSocket.OPEN) return;
       const ch0=e.inputBuffer.getChannelData(0);
       let mono=ch0;
@@ -579,30 +596,56 @@ async function startTabAudio(){
     record('tab-audio-start',{sampleRate:tabCtx.sampleRate,trackLabel:audioTracks[0].label||''});
     connectAudioWS(); update(); return true;
   }catch(e){
-    state.tabAudio='未共享'; state.alertMsg='⚠ 标签页音频共享取消/失败，先用时长兜底；点暂停再恢复可重试';
+    state.tabAudio='未共享'; state.alertMsg='⚠ 标签页音频共享取消/失败，先用时长兜底；暂停再开始场控1或场控2可重试';
     record('tab-audio-error',{err:String(e&&e.message||e)}); update(); return false;
   }finally{ tabAudioStarting=false; }
 }
 window.__fieldTabAudio={start:startTabAudio,stop:stopTabAudio,get active(){return state.tabAudioActive;}};
 
-$('#fm-pause').addEventListener('click',()=>{
-  if(!state.userStarted){ // 首次点「开始」：弹标签页音频选择，启动场控1/2/审核
-    state.userStarted=true; state.manualPaused=false; record('manual-start',{durationSec:state.lastDurationSec});
-    startTabAudio(); // 必须在点击手势内调用；共享成功后ASR优先，失败/取消时长兜底
-    if(!state.autoStarted&&!(state.asrConnected&&state.tabAudioActive)&&state.lastDurationSec>0&&!tabAudioStarting) autoStart(state.lastDurationSec);
-    // 时长未知/为0或正在选音频时，2秒跟随定时器按定位模式自动 autoStart
-  }
-  else if(state.manualPaused){ state.manualPaused=false; record('manual-resume',{}); if(!tabStream) startTabAudio(); engine.resume(); }
-  else { state.manualPaused=true; record('manual-pause',{}); engine.pause(); }
+// ===== v0.6.5 三个独立开关：各自开始/暂停，互不影响 =====
+function fmSyncLegacy(){ state.userStarted=locateOn(); state.manualPaused=!locateOn(); }
+function fmEnsureLocate(){ // 场控1或场控2开始时确保音频/定位（已共享则复用，不重复弹窗）
+  if(!tabStream) startTabAudio(); // 必须在点击手势内调用；失败/取消时长兜底
+  if(!state.autoStarted&&!(state.asrConnected&&state.tabAudioActive)&&state.lastDurationSec>0&&!tabAudioStarting) autoStart(state.lastDurationSec);
+}
+$('#fm-f1').addEventListener('click',()=>{
+  state.modules.field1.on=!f1On(); fmSyncLegacy();
+  record(f1On()?'field1-start':'field1-pause',{field2:f2On(),review:rvOn()});
+  if(f1On()) fmEnsureLocate();
+  else { try{f1AutoQueue.length=0;}catch(e){} } // 暂停丢弃排队引导，不补发；不影响场控2/审核
   update();
 });
+$('#fm-f2').addEventListener('click',()=>{
+  state.modules.field2.on=!f2On(); fmSyncLegacy();
+  record(f2On()?'field2-start':'field2-pause',{field1:f1On(),review:rvOn()});
+  if(f2On()){
+    fmEnsureLocate();
+    if(state.autoStarted){ // 定位已在跑：从当前段入队发送，不补暂停期间旧段
+      const items=expandSegment(state.current);
+      if(items.length&&state.currentFile===null) state.currentFile=items[0].file;
+      engine.enqueue(items); engine.start();
+    }
+  } else engine.pause(); // 只停场控2发送，场控1/审核继续
+  update();
+});
+$('#fm-rv').addEventListener('click',()=>{
+  state.modules.review.on=!rvOn();
+  try{ rvState.running=rvOn(); rvState.dryRun=false; rvState.lastSignature=''; }catch(e){}
+  record(rvOn()?'review-start':'review-pause',{field1:f1On(),field2:f2On()});
+  if(rvOn()&&typeof rvTick==='function') rvTick('manual-start'); // 审核独立运行，不依赖音频/定位/场控
+  update();
+});
+window.__fmModules={get field1(){return f1On();},get field2(){return f2On();},get review(){return rvOn();},
+  start(name){ const b=$('#fm-'+({field1:'f1',field2:'f2',review:'rv'})[name]); const on=name==='field1'?f1On():name==='field2'?f2On():rvOn(); if(b&&!on) b.click(); },
+  pause(name){ const b=$('#fm-'+({field1:'f1',field2:'f2',review:'rv'})[name]); const on=name==='field1'?f1On():name==='field2'?f2On():rvOn(); if(b&&on) b.click(); }};
 
 // 课程切换：切后回到默认暂停并重置进度/队列/已触发计划，须重新点开始
 function switchCourse(){
   const next=state.course==='wanning'?'zhiyi':'wanning';
   try{engine.stop();}catch(e){}
   state.course=next; SEGMENTS=COURSES[next].segments; FIELD1_PLAN=COURSES[next].plan||[]; FILE_SIZES=COURSES[next].fileSizes;
-  state.current=1; state.started=false; state.autoStarted=false; state.userStarted=false; state.manualPaused=true;
+  state.current=1; state.started=false; state.autoStarted=false;
+  state.modules.field1.on=false; state.modules.field2.on=false; fmSyncLegacy(); // 切课只停场控1/2，审核独立不受影响
   state.currentFile=null; state.waitingImport=null; state.alertMsg=''; state.lastField1=''; state.field1AutoLog='';
   try{f1AutoFired.clear(); f1PlanFired.clear(); f1AutoQueue.length=0;}catch(e){}
   record('course-switch',{course:next,segments:SEGMENTS.length,plan:FIELD1_PLAN.length});
@@ -615,7 +658,7 @@ window.__fieldImportDone=function(file){
   state.currentFile=Number(file)||state.waitingImport;
   state.waitingImport=null; state.alertMsg='';
   record('import-done',{file:state.currentFile});
-  if(state.userStarted&&!state.manualPaused) engine.resume();
+  if(f2On()) engine.resume();
   update(); return state.currentFile;
 };
 // 直播时长跟随：读场次数据「直播时长 HH:MM:SS」，对齐逐字稿秒数定位段落（只前进）
@@ -627,11 +670,11 @@ function readLiveDuration(){
 function autoStart(sec){
   const seg=segmentAtSecond(sec+CONFIG.DURATION_OFFSET_SEC);
   state.current=seg; state.started=true; state.autoStarted=true;
-  const items=expandSegment(seg);
+  const items=f2On()?expandSegment(seg):[];
   if(items.length&&state.currentFile===null) state.currentFile=items[0].file;
-  engine.enqueue(items); engine.start();
+  if(f2On()){ engine.enqueue(items); engine.start(); }
   record('auto-start',{segment:seg,durationSec:sec,currentFile:state.currentFile,queued:items.length});
-  if(typeof field1AutoScan==='function') field1AutoScan(seg);
+  if(f1On()&&typeof field1AutoScan==='function') field1AutoScan(seg);
   update();
 }
 setInterval(()=>{
@@ -640,9 +683,10 @@ setInterval(()=>{
   state.lastDurationSec=sec;
   if(state.asrConnected&&state.tabAudioActive){ state.locateSource='asr'; update(); return; } // 标签页音频+ASR都通后时长不推进段号、不触发计划
   if(tabAudioStarting){ update(); return; } // 正在选标签页音频，先不按时长猜段
+  if(!locateOn()){ update(); return; } // 场控1/2都暂停：段号不动，审核独立继续
   state.locateSource='duration';
-  if(typeof field1PlanTick==='function') field1PlanTick(sec+CONFIG.DURATION_OFFSET_SEC);
-  if(!state.autoStarted){ if(sec>0&&(CONFIG.AUTO_START||state.userStarted)&&!state.manualPaused) autoStart(sec); else update(); return; }
+  if(f1On()&&typeof field1PlanTick==='function') field1PlanTick(sec+CONFIG.DURATION_OFFSET_SEC);
+  if(!state.autoStarted){ if(sec>0&&locateOn()) autoStart(sec); else update(); return; }
   const seg=segmentAtSecond(sec+CONFIG.DURATION_OFFSET_SEC);
   if(seg>state.current) advanceTo(seg,'live-duration',{durationSec:sec});
   else update();
@@ -650,7 +694,7 @@ setInterval(()=>{
 // 自愈watchdog：每30秒自检，队列卡死/缺行暂停自动恢复；等待换表时检测列表变化
 setInterval(()=>{
   const es=engine.state;
-  if(state.waitingImport&&!state.manualPaused){
+  if(state.waitingImport&&f2On()){
     const sig=listSignature();
     if(state.importSignature&&sig!==state.importSignature){
       record('import-detected',{file:state.waitingImport});
@@ -658,10 +702,10 @@ setInterval(()=>{
     }
     state.importSignature=sig;
   }
-  if(es.running&&es.queue.length>0&&!state.manualPaused&&!state.waitingImport){
+  if(es.running&&es.queue.length>0&&f2On()&&!state.waitingImport){
     if(es.paused&&es.missing){
       record('watchdog-recover',{reason:'missing-paused',sentCount:es.sentCount,queue:es.queue.length});
-      ensureField2View(es.missing.index).then(()=>{ if(state.userStarted&&!state.manualPaused) engine.resume(); });
+      ensureField2View(es.missing.index).then(()=>{ if(f2On()) engine.resume(); });
     } else if(!es.paused&&es.sentCount===state.lastWatchSent){
       record('watchdog-recover',{reason:'stuck',sentCount:es.sentCount,queue:es.queue.length});
       engine.resume();
@@ -700,7 +744,7 @@ const AMBIGUOUS = ['微信','vx','VX','加我','http','www.','.com','电话','�
 
 const rvActed = new Set();
 const rvHeldLogged = new Map(); // key -> 上次记录留审时的公屏频次，避免重复刷日志
-const rvState = { dryRun: !CONFIG.AUTO_REVIEW, running: true, busy: false, log: [], lastSignature: '', approved: 0, rejected: 0 };
+const rvState = { dryRun: false, running: false, busy: false, log: [], lastSignature: '', approved: 0, rejected: 0 }; // v0.6.5 默认暂停，点「审核开始」独立运行
 const rvVisible = (el) => !!el && el.offsetParent !== null;
 const rvTextOf = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
 const rvRecord = (event, detail = {}) => { record('review-'+event, detail); updateReview(); };
@@ -820,8 +864,8 @@ async function rvActOn(items, action) {
 }
 
 async function rvTick(source) {
-  // v0.6.3：审核与场控发送解耦——AUTO_REVIEW 开就独立审核，不受开始/暂停(userStarted/manualPaused)影响
-  if (!rvState.running || rvState.busy) return;
+  // v0.6.5：审核完全解耦——只看自己的开关，不受场控1/2启停、音频、定位影响
+  if (!rvOn() || !rvState.running || rvState.busy) return;
   const count = rvAuditBadgeCount();
   if (!count) { rvState.lastSignature = ''; return; }
   const { root, items } = rvPendingItems();
@@ -881,7 +925,8 @@ function fmSetValue(el,val){
 let f1Busy=false;
 // 场控1通用批量发送：助手通过页面调用 window.__field1Send(text,count,trigger)
 // 例：老师问「对不对」→ __field1Answer('对不对',15)，多变体多行填入；内容不限于1/2，任意文本。
-async function field1Send(text,count,trigger){
+function field1Send(text,count,trigger){ return fmDomLock(()=>field1SendInner(text,count,trigger)); }
+async function field1SendInner(text,count,trigger){
   // 场控1文本框提示为逗号分隔变体，换行会被合并，统一转逗号
   text=String(text==null?'':text).split('\n').map(v=>v.trim()).filter(Boolean).join(',');
   const qty=Math.min(300,Math.max(1,Number(count)||15));
@@ -1084,7 +1129,7 @@ const f1AutoQueue=[];          // {seg,key,group,answers,hit}
 let f1AutoLastAt=0, f1AutoTimer=null;
 function field1AutoScan(segNum){
   return; // v0.6.2 语义计划/触发词仅参考，只在ASR明确引导时发
-  if(!CONFIG.FIELD1_AUTO||!state.userStarted||state.manualPaused) return;
+  if(!CONFIG.FIELD1_AUTO||!f1On()) return;
   if(CONFIG.FIELD1_PLAN&&FIELD1_PLAN.some(p=>p.segment===segNum)) return; // 语义计划覆盖段，触发词不重复
   const seg=segInfo(segNum); if(!seg||!seg.x) return;
   for(const rule of FIELD1_AUTO_RULES){
@@ -1107,7 +1152,7 @@ function field1AutoPump(){
     f1AutoTimer=null;
     const job=f1AutoQueue.shift();
     if(!job) return;
-    if(!state.userStarted||state.manualPaused){ record('field1-auto-skip-paused',{segment:job.seg,key:job.key}); field1AutoPump(); return; }
+    if(!f1On()){ record('field1-auto-drop-paused',{segment:job.seg,key:job.key,note:'场控1暂停丢弃不补发'}); field1AutoPump(); return; }
     f1AutoLastAt=Date.now();
     const trigger=job.plan?('语义计划·第'+job.seg+'段:'+job.reason):('自动·第'+job.seg+'段「'+job.hit+'」');
     let ok=false;
@@ -1132,7 +1177,7 @@ COURSES.wanning.plan=WANNING_FIELD1_PLAN; if(state.course==='wanning') FIELD1_PL
 const f1PlanFired=new Set();
 function field1PlanOnSegment(segNum){
   return; // v0.6.2 计划仅参考
-  if(!CONFIG.FIELD1_PLAN||!CONFIG.FIELD1_AUTO||!state.userStarted||state.manualPaused) return;
+  if(!CONFIG.FIELD1_PLAN||!CONFIG.FIELD1_AUTO||!f1On()) return;
   FIELD1_PLAN.forEach((p,i)=>{
     if(p.segment!==segNum||f1PlanFired.has(i)) return;
     f1PlanFired.add(i);
@@ -1147,7 +1192,7 @@ window.__field1PlanOnSegment=field1PlanOnSegment;
 function field1PlanTick(elapsed){
   return; // v0.6.2 计划仅参考
   if(state.asrConnected) return; // ASR模式计划随段到达触发，不按时长
-  if(!CONFIG.FIELD1_PLAN||!CONFIG.FIELD1_AUTO||state.manualPaused||!state.autoStarted) return;
+  if(!CONFIG.FIELD1_PLAN||!CONFIG.FIELD1_AUTO||!f1On()||!state.autoStarted) return;
   FIELD1_PLAN.forEach((p,i)=>{
     if(f1PlanFired.has(i)) return;
     const seg=segInfo(p.segment); if(!seg) return;
@@ -1174,7 +1219,7 @@ function field1GuideVariants(x){
   return [x,x+'的',x+'老师'].filter((v,i,a)=>a.indexOf(v)===i);
 }
 function field1GuideScan(text){
-  if(!state.userStarted||state.manualPaused) return false;
+  if(!f1On()) return false; // 场控1暂停不发，场控2/审核不受影响
   const t=String(text||'').replace(/\s/g,'');
   const patterns=[
     /(?:有的同学|有同学|同学们|大家|请大家|请同学们|请|来)?(?:回复|回|扣|打出|打|发)(?:一个|个|一下)?([0-9一二三四五六七八九十]{1,3}|有|对|是|懂|明白|准|好|想|能|可以|收到|认同|结个善缘|趋吉避凶)/,
@@ -1227,6 +1272,6 @@ setTimeout(fmCheckUpdate,30000);
 setInterval(fmCheckUpdate,300000);
 window.__fieldCheckUpdate=fmCheckUpdate;
 
-connectWS(); update(); record('started',{segments:SEGMENTS.length,course:state.course,version:SCRIPT_VERSION,autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
-window.__fieldAuditV04={state,engine,locate,get SEGMENTS(){return SEGMENTS;},COURSES,switchCourse,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG};
+connectWS(); update(); record('started',{segments:SEGMENTS.length,course:state.course,version:SCRIPT_VERSION,modules:{field1:f1On(),field2:f2On(),review:rvOn()}});
+window.__fieldAuditV04={state,engine,locate,get SEGMENTS(){return SEGMENTS;},COURSES,switchCourse,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG,modules:window.__fmModules};
 })();
