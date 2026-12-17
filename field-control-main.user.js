@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.7
+// @version      0.6.8
 // @description  场控1/场控2/审核三者完全解耦、各自独立开始/暂停互不影响，默认全暂停；场控1/2共用标签页音频ASR定位（本地静音），直播时长只兜底；双课程切换+场控1引导发送+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.7';
+const SCRIPT_VERSION='0.6.8';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.6.5：场控1/场控2/审核三者解耦，打开页面默认全暂停，状态栏各自独立开始/暂停
@@ -744,6 +744,19 @@ const AMBIGUOUS = ['微信','vx','VX','加我','http','www.','.com','电话','�
 
 const rvActed = new Set();
 const rvHeldLogged = new Map(); // key -> 上次记录留审时的公屏频次，避免重复刷日志
+// v0.6.8 用户规则「待审核的积压过久就直接拒绝」：
+// 待审核消息首次被脚本见到后超过 60 秒仍未自动通过（主要是中性留审），直接拒绝清积压；
+// 正面秒过、负面秒拒不受影响。key=内容+发送时间签名，与 rvActed 去重口径一致，行残留不重复点。
+const RV_TIMEOUT_MS = 60000;
+const rvFirstSeen = new Map(); // key -> 首次见到时间戳
+function rvMarkSeen(items, now) {
+  items.forEach((it) => { if (!rvFirstSeen.has(it.key)) rvFirstSeen.set(it.key, now); });
+  const live = new Set(items.map((it) => it.key));
+  for (const k of [...rvFirstSeen.keys()]) if (!live.has(k)) rvFirstSeen.delete(k); // 已离开队列/已处理的清掉
+}
+function rvExpiredKeys(items, now) {
+  return items.filter((it) => now - (rvFirstSeen.get(it.key) ?? now) >= RV_TIMEOUT_MS).map((it) => it.key);
+}
 const rvState = { dryRun: false, running: false, busy: false, log: [], lastSignature: '', approved: 0, rejected: 0 }; // v0.6.5 默认暂停，点「审核开始」独立运行
 const rvVisible = (el) => !!el && el.offsetParent !== null;
 const rvTextOf = (el) => (el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim();
@@ -868,18 +881,28 @@ async function rvTickInner(source) {
   // v0.6.5：审核完全解耦——只看自己的开关，不受场控1/2启停、音频、定位影响
   if (!rvOn() || !rvState.running || rvState.busy) return;
   const count = rvAuditBadgeCount();
-  if (!count) { rvState.lastSignature = ''; return; }
+  if (!count) { rvState.lastSignature = ''; if (count === 0) { rvFirstSeen.clear(); rvHeldCount = 0; } return; }
   const { root, items } = rvPendingItems();
   const fresh = items.filter((it) => !rvActed.has(it.key));
+  // 记录首次见到时间并算超时集合（须在签名去重判断之前，否则队列无变化时超时永不触发）
+  const nowTs = Date.now();
+  rvMarkSeen(fresh, nowTs);
+  const expired = new Set(rvExpiredKeys(fresh, nowTs));
   // 留审消息不标记已处理：公屏后来刷起同文时要能重新判断放行，
   // 所以签名里带上待审核内容在公屏的频次，频次变了就重判。
   const needContext = fresh.some((it) => rvClassify(it.content) === 'hold');
   const counts = needContext ? rvPublicCounts() : new Map();
   const signature = count + '|' + items.map((i) => i.text).join('||') +
-    '|' + fresh.map((it) => counts.get(it.content.trim()) || 0).join(',');
+    '|' + fresh.map((it) => counts.get(it.content.trim()) || 0).join(',') +
+    '|exp:' + [...expired].join(','); // 超时集合变化时强制重判，触发超时拒绝
   if (signature === rvState.lastSignature) return;
   rvState.lastSignature = signature;
-  const judged = fresh.map((it) => ({ it, ...rvClassifyWithContext(it.content, counts) }));
+  const judged = fresh.map((it) => {
+    const j = rvClassifyWithContext(it.content, counts);
+    // 积压超过 60 秒仍未通过的中性留审消息直接拒绝；正面/负面判定不变
+    if (j.decision === 'hold' && expired.has(it.key)) return { it, decision: 'reject', reason: 'timeout-60s' };
+    return { it, ...j };
+  });
   const classified = judged.map((j) => ({ text: j.it.content, key: j.it.key, decision: j.decision, reason: j.reason }));
   rvRecord('pending-detected', { source, count, itemsFound: items.length, dryRun: rvState.dryRun, classified,
     rootClass: root?.className || null });
@@ -889,13 +912,17 @@ async function rvTickInner(source) {
   const t0 = performance.now();
   try {
     const byDecision = (d) => judged.filter((j) => j.decision === d).map((j) => j.it);
-    await rvActOn(byDecision('reject'), 'reject');
+    const timedOut = judged.filter((j) => j.reason === 'timeout-60s');
+    if (timedOut.length) rvRecord('timeout-reject', { n: timedOut.length, timeoutMs: RV_TIMEOUT_MS, texts: timedOut.map((j) => j.it.content) });
+    await rvActOn(byDecision('reject'), 'reject'); // 超时拒绝与负面拒绝同批点击，计数计入拒绝
     await rvActOn(byDecision('approve'), 'approve');
+    judged.filter((j) => j.decision !== 'hold').forEach((j) => rvFirstSeen.delete(j.it.key));
     const hold = byDecision('hold');
+    rvHeldCount = hold.length; updateReview();
     if (hold.length) {
       const newly = hold.filter((it) => rvHeldLogged.get(it.key) !== (counts.get(it.content.trim()) || 0));
       hold.forEach((it) => rvHeldLogged.set(it.key, counts.get(it.content.trim()) || 0));
-      rvHeldCount=hold.length; updateReview(); if (newly.length) rvRecord('held-for-manual', { n: newly.length, texts: newly.map((i) => i.content) });
+      if (newly.length) rvRecord('held-for-manual', { n: newly.length, texts: newly.map((i) => i.content) });
     }
     rvRecord('batch-done', { totalMs: Math.round(performance.now() - t0), remainingBadge: rvAuditBadgeCount() });
   } catch (e) {
