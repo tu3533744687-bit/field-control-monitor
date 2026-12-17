@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.3
+// @version      0.6.4
 // @description  打开页面默认已暂停，点开始选当前标签页共享音频（本地静音、不用装扩展），PCM发本地ASR助手转写定位，直播时长只兜底；双课程切换+场控1语义计划+场控2逐条发送+秒过审核。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -12,7 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.3';
+const SCRIPT_VERSION='0.6.4';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.5.6：打开页面默认不自动开始，状态栏显示已暂停，点「开始」才发送场控1/2/审核
@@ -794,7 +794,8 @@ function rvClassifyWithContext(text, counts) {
   if (base !== 'hold') return { decision: base, reason: base === 'approve' ? 'positive' : 'negative' };
   const t = text.trim();
   const n = counts.get(t) || 0;
-  if (n >= 3) return { decision: 'approve', reason: 'public-context x' + n };
+  // v0.6.4：公屏切「本场用户」后频次变少，跟队放行阈值 3→2
+  if (n >= 2) return { decision: 'approve', reason: 'public-context x' + n };
   return { decision: 'hold', reason: 'neutral public x' + n };
 }
 
