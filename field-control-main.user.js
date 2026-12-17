@@ -1,18 +1,25 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（双课程·标签页音频ASR定位）
 // @namespace    marscrm-field-monitor
-// @version      0.6.12
+// @version      0.6.13
 // @description  场控1/场控2/审核三者完全解耦、各自独立开始/暂停互不影响，默认全暂停；场控1/2共用标签页音频ASR定位（本地静音），直播时长只兜底；双课程切换+场控1引导发送+场控2逐条发送+秒过审核。
+// @match        https://assistant.marscrm.cn/watchafter*
 // @match        https://assistant.marscrm.cn/*
-// @run-at       document-idle
+// @match        http://assistant.marscrm.cn/watchafter*
+// @include      /^https?:\/\/assistant\.marscrm\.cn\/watchafter.*$/
+// @run-at       document-start
 // @grant        none
 // @updateURL    https://raw.githubusercontent.com/tu3533744687-bit/field-control-monitor/main/field-control-main.user.js
 // @downloadURL  https://raw.githubusercontent.com/tu3533744687-bit/field-control-monitor/main/field-control-main.user.js
 // ==/UserScript==
 (() => {
 'use strict';
-if (window.__fieldAuditV04) return;
-const SCRIPT_VERSION='0.6.12';
+if (window.__fieldAuditV04) { try{ var _p=document.getElementById('field-audit-panel'),_b=document.getElementById('fm-show');
+  if(_p){_p.style.display=''; if(_b)_b.style.display='none'; try{localStorage.setItem('fm-panel-hidden','0');}catch(e){}}
+  else if(document.body){ var _d=document.createElement('div'); _d.id='fm-panel-missing-tip';
+    _d.textContent='场控插件已注入但面板丢失，请刷新场控页'; _d.style.cssText='position:fixed;left:8px;bottom:8px;z-index:2147483647;background:#7a1f1f;color:#fff;font-size:12px;padding:6px 10px;border-radius:6px;max-width:calc(100vw - 16px);box-sizing:border-box';
+    document.body.appendChild(_d); setTimeout(function(){_d.remove();},15000); } }catch(e){} return; }
+const SCRIPT_VERSION='0.6.13';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:false,         // v0.6.5：场控1/场控2/审核三者解耦，打开页面默认全暂停，状态栏各自独立开始/暂停
@@ -165,7 +172,7 @@ next(){ return st.queue[0]||null;}
 // ===PURE-LOGIC-END===
 
 // ===== DOM 适配层（场控页）=====
-const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:true,userStarted:false,modules:{field1:{on:false},field2:{on:false},review:{on:false}},waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false,course:'wanning',asrConnected:false,asrLastAt:0,locateSource:'duration',tabAudio:'未共享',tabAudioActive:false,audioWsConnected:false};
+const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,parseSamples:[],alertMsg:'',currentFile:null,manualPaused:true,userStarted:false,modules:{field1:{on:false},field2:{on:false},review:{on:false}},waitingImport:null,lastField1:'',field1Trigger:'',field1AutoLog:'',field1AutoCount:0,importSignature:'',lastWatchSent:-1,autoStarted:false,course:'wanning',asrConnected:false,asrLastAt:0,locateSource:'duration',tabAudio:'未共享',tabAudioActive:false,audioWsConnected:false,audioRmsAt:0,audioFallbackTried:false,lastField1At:0};
 // ===== v0.6.5 三模块解耦：场控1/场控2/审核各自独立开关，互不影响 =====
 // 定位(ASR/时长)是场控1/2共用服务：任一开启才推进段号；审核完全独立，不依赖定位/音频。
 const f1On=()=>!!state.modules.field1.on;
@@ -177,20 +184,25 @@ let fmDomChain=Promise.resolve();
 function fmDomLock(fn){ const p=fmDomChain.then(()=>fn(),()=>fn()); fmDomChain=p.catch(()=>{}); return p; }
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
-panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;max-width:520px;opacity:.92';
-panel.innerHTML='<span id="fm-status">场控审核 v0.6.5 三模块默认全暂停，各自独立开关</span><br>'+
- '<button id="fm-f1" style="font-size:11px;padding:1px 6px">场控1开始</button> '+
- '<button id="fm-f2" style="font-size:11px;padding:1px 6px">场控2开始</button> '+
- '<button id="fm-rv" style="font-size:11px;padding:1px 6px">审核开始</button> '+
- '<button id="fm-course" style="font-size:11px;padding:1px 6px">宛宁第二节</button> '+
- '<button id="fm-hide" style="font-size:11px;padding:1px 6px">隐藏</button>'+
+panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:2147483647;background:rgba(16,42,67,.88);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;width:max-content;max-width:min(520px,calc(100vw - 16px));max-height:42vh;overflow:auto;box-sizing:border-box;word-break:break-word;overflow-wrap:anywhere;opacity:.95';
+panel.innerHTML='<span id="fm-status" style="display:block;word-break:break-word">场控审核 v0.6.13 三模块默认全暂停，各自独立开关</span>'+
+ '<button id="fm-f1" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">场控1开始</button> '+
+ '<button id="fm-f2" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">场控2开始</button> '+
+ '<button id="fm-rv" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">审核开始</button> '+
+ '<button id="fm-course" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">宛宁第二节</button> '+
+ '<button id="fm-hide" style="font-size:11px;padding:2px 6px;margin:2px 2px 0 0;white-space:nowrap">隐藏</button>'+
  '<div id="fm-alert" style="color:#ffb3b3;font-weight:bold"></div>';
-document.body.appendChild(panel);
+function fmMountPanel(){ try{ var host=document.body||document.documentElement; if(host&&!panel.isConnected)host.appendChild(panel);
+  if(host&&typeof fmShowBtn!=='undefined'&&!fmShowBtn.isConnected)host.appendChild(fmShowBtn); }catch(e){} }
+fmMountPanel();
+if(!panel.isConnected){ var fmMountTries=0; var fmMountTimer=setInterval(function(){ fmMountPanel();
+  if(panel.isConnected||++fmMountTries>40)clearInterval(fmMountTimer); },250);
+  try{ document.addEventListener('DOMContentLoaded',fmMountPanel); }catch(e){} }
 // 隐藏状态栏：点击「隐藏」后只剩一个小「显示」按钮，再点恢复；状态记住，刷新不弹回
 const fmShowBtn=document.createElement('button');
 fmShowBtn.id='fm-show'; fmShowBtn.textContent='显示';
-fmShowBtn.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;border:none;padding:3px 8px;border-radius:6px;font-size:11px;opacity:.92;display:none;cursor:pointer';
-document.body.appendChild(fmShowBtn);
+fmShowBtn.style.cssText='position:fixed;left:8px;bottom:8px;z-index:2147483647;max-width:calc(100vw - 16px);box-sizing:border-box;background:rgba(16,42,67,.82);color:#fff;border:none;padding:3px 8px;border-radius:6px;font-size:11px;opacity:.92;display:none;cursor:pointer';
+fmMountPanel();
 function fmSetHidden(hidden){
   panel.style.display=hidden?'none':'';
   fmShowBtn.style.display=hidden?'block':'none';
@@ -200,9 +212,13 @@ panel.querySelector('#fm-hide').addEventListener('click',()=>fmSetHidden(true));
 fmShowBtn.addEventListener('click',()=>fmSetHidden(false));
 try{ if(localStorage.getItem('fm-panel-hidden')==='1') fmSetHidden(true); }catch(e){}
 // v0.6.12 注入稳定性：面板被页面重渲染移除时自动挂回
-try{ new MutationObserver(()=>{ if(!panel.isConnected&&document.body)document.body.appendChild(panel);
-  if(!fmShowBtn.isConnected&&document.body)document.body.appendChild(fmShowBtn); })
-  .observe(document.documentElement,{childList:true,subtree:true}); }catch(e){}
+try{ var fmMountQueued=false;
+  new MutationObserver(()=>{ if(fmMountQueued)return; fmMountQueued=true;
+    requestAnimationFrame(()=>{ fmMountQueued=false; fmMountPanel(); }); })
+  .observe(document.documentElement,{childList:true,subtree:true});
+  var fmLastUrl=location.href;
+  setInterval(()=>{ if(location.href!==fmLastUrl){ fmLastUrl=location.href; fmMountPanel(); record('spa-url-change',{url:location.pathname}); } },1000);
+}catch(e){}
 const $=id=>panel.querySelector(id);
 function segInfo(n){ return SEGMENTS[n-1]; }
 function rangeText(s){ if(!s||!s.r) return '无消息';
@@ -340,7 +356,8 @@ const FM_SUB_TABS=['场控1','场控2','场控3','场控4','快捷场控','场�
 function fmInMiddle(el){
   const r=el.getBoundingClientRect(), W=window.innerWidth||1200;
   const cx=r.left+r.width/2;
-  return cx>W*0.15&&cx<W*0.88&&r.width<220&&r.height<80;
+  const narrow=W<1150; // 窄屏/布局裁剪时放宽横向范围，靠同排邻居标签防误点
+  return cx>W*(narrow?0.03:0.15)&&cx<W*(narrow?0.99:0.88)&&r.width<260&&r.height<90;
 }
 function fmNeighborScore(el,label){
   // 向上找3层祖先，统计同容器内已知标签出现数（同排标签栏特征）
@@ -369,11 +386,12 @@ function fmFindExact(label){
   return cands[0];
 }
 async function fmOpenSubTab(subLabel){
-  // 先点中间底部「场控」主标签，等300ms渲染子模式，再点子标签
+  const already=fmFindExact(subLabel); // 子标签已可见直接点，省主标签等待
+  if(already){ already.click(); record('ensure-tab',{label:subLabel,fast:true}); await fmSleep(120); return true; }
   const main=fmFindExact('场控');
-  if(main){ main.click(); record('ensure-tab',{label:'场控'}); await fmSleep(300); }
+  if(main){ main.click(); record('ensure-tab',{label:'场控'}); await fmSleep(120); }
   const sub=fmFindExact(subLabel);
-  if(sub){ sub.click(); record('ensure-tab',{label:subLabel}); await fmSleep(500); return true; }
+  if(sub){ sub.click(); record('ensure-tab',{label:subLabel}); await fmSleep(180); return true; }
   record('ensure-tab-fail',{label:subLabel,mainFound:!!main});
   return false;
 }
@@ -473,18 +491,21 @@ function visibleRowCount(){ // 估算当前列表总数（分页文案「共 X �
   const m=(document.body.innerText||'').match(/共\s*(\d+)\s*条/);
   return m?Number(m[1]):null;
 }
-function update(){
+let fmLastUpdateAt=0,fmLastStatusText='';
+function update(force){
+  const nowU=Date.now(); if(!force&&nowU-fmLastUpdateAt<400)return; fmLastUpdateAt=nowU;
   const seg=segInfo(state.current);
   const es=engine.state, nxt=engine.next();
   const mode='场控1:'+(f1On()?'运行':'暂停')+' 场控2:'+(f2On()?(es.missing?'⚠缺行待恢复':es.running?'发送中':'等待定位'):'暂停')+' 审核:'+(rvOn()?'运行':'暂停');
   const badge=(typeof rvAuditBadgeCount==='function')?rvAuditBadgeCount():null;
   const rv=(typeof rvState!=='undefined')?('｜审核'+(rvState.dryRun?'干跑':'自动')+' 待'+(badge===null?'?':badge)+' 通过'+rvState.approved+' 拒绝'+rvState.rejected+' 留审'+rvHeldCount):'';
-  $('#fm-status').textContent='v'+SCRIPT_VERSION+'｜'+COURSES[state.course].label+'｜'+mode+'｜定位:'+((state.asrConnected&&state.tabAudioActive)?'ASR优先':'时长兜底')+'｜音频:'+state.tabAudio+(state.tabAudioActive?(state.audioWsConnected?'(助手已连)':'(等助手8766)'):'')+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
+  const fmStatusText='v'+SCRIPT_VERSION+'｜'+COURSES[state.course].label+'｜'+mode+'｜定位:'+((state.asrConnected&&state.tabAudioActive)?'ASR优先':'时长兜底')+'｜音频:'+state.tabAudio+(state.tabAudioActive?(state.audioWsConnected?'(助手已连)':'(等助手8766)'):'')+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
    '｜已发'+es.sentCount+'｜队列'+es.queue.length+
    (nxt?'｜下一条 表'+nxt.file+' 序号'+nxt.index:'')+
    (state.currentFile?'｜当前表'+state.currentFile:'')+rv+
    (state.lastField1?'｜场控1上次:'+state.lastField1:'')+
    (state.field1AutoLog?'｜场控1自动:'+state.field1AutoLog:'');
+  if(fmStatusText!==fmLastStatusText){ fmLastStatusText=fmStatusText; $('#fm-status').textContent=fmStatusText; }
   let alert=state.alertMsg;
   if(state.waitingImport) alert='⚠ 需导入细分表'+state.waitingImport+'（助手导入后自动继续）';
   else if(es.missing) alert='⚠ 缺行：表'+es.missing.file+' 序号'+es.missing.index+' 重试3轮未找到，30秒自检自动恢复';
@@ -556,7 +577,7 @@ function connectAudioWS(){
   try{
     audioWs=new WebSocket('ws://127.0.0.1:8766'); audioWs.binaryType='arraybuffer';
     audioWs.onopen=()=>{ state.audioWsConnected=true; record('tab-audio-ws-connected',{}); try{audioWs.send(JSON.stringify({type:'hello',format:'pcm_s16le',sampleRate:16000,channels:1,title:document.title,source:'userscript-getDisplayMedia'}));}catch(e){} update(); };
-    audioWs.onclose=()=>{ state.audioWsConnected=false; update(); if(tabStream){ clearTimeout(audioWsTimer); audioWsTimer=setTimeout(connectAudioWS,3000); } };
+    audioWs.onclose=()=>{ state.audioWsConnected=false; update(); if(tabStream){ clearTimeout(audioWsTimer); audioWsTimer=setTimeout(connectAudioWS,1000); } };
     audioWs.onerror=()=>{ try{audioWs.close();}catch(e){} };
   }catch(e){ state.audioWsConnected=false; }
 }
@@ -590,10 +611,12 @@ async function startTabAudio(){
       record('tab-audio-no-track',{}); update(); return false;
     }
     tabStream=stream;
+    try{ stream.getVideoTracks().forEach(t=>t.stop()); }catch(e){} // 只留音频轨，避免黑屏/共享画面占位
+    state.audioRmsAt=Date.now(); state.audioFallbackTried=false;
     audioTracks[0].addEventListener('ended',()=>{ state.alertMsg='⚠ 标签页音频共享已停止，时长兜底；暂停再开始场控1或场控2可重新共享'; stopTabAudio('track-ended'); });
     tabCtx=new AudioContext(); if(tabCtx.state==='suspended')tabCtx.resume().catch(()=>{}); audioTracks[0].addEventListener('mute',()=>record('tab-audio-muted',{})); audioTracks[0].addEventListener('unmute',()=>record('tab-audio-unmuted',{}));
     tabSource=tabCtx.createMediaStreamSource(stream);
-    tabProcessor=tabCtx.createScriptProcessor(4096,2,1);
+    tabProcessor=tabCtx.createScriptProcessor(2048,2,1); // 小缓冲降延迟
     tabProcessor.onaudioprocess=e=>{
       if(!locateOn()) return; // 场控1/2都暂停才停发PCM，任一运行继续识别；保留共享
       if(!audioWs||audioWs.readyState!==WebSocket.OPEN) return;
@@ -603,6 +626,8 @@ async function startTabAudio(){
         const ch1=e.inputBuffer.getChannelData(1); mono=new Float32Array(ch0.length);
         for(let i=0;i<ch0.length;i++) mono[i]=(ch0[i]+ch1[i])/2;
       }
+      let rms=0; for(let i=0;i<mono.length;i+=16)rms+=mono[i]*mono[i];
+      if(Math.sqrt(rms/Math.max(1,mono.length/16))>0.003)state.audioRmsAt=Date.now();
       const pcm=fmDownsampleToInt16(mono,tabCtx.sampleRate);
       if(pcm.length) { try{audioWs.send(pcm.buffer);}catch(err){} }
     };
@@ -617,7 +642,52 @@ async function startTabAudio(){
     record('tab-audio-error',{err:String(e&&e.message||e)}); update(); return false;
   }finally{ tabAudioStarting=false; }
 }
-window.__fieldTabAudio={start:startTabAudio,stop:stopTabAudio,get active(){return state.tabAudioActive;}};
+// v0.6.13 无声兜底：标签页音频静默>12秒，先试页面video元素captureStream直采，
+ // 仍无声则明确降级时长+公屏集中回复判断，不假装ASR在工作
+async function fmTryVideoCapture(){
+  try{
+    const vids=[...document.querySelectorAll('video')].filter(v=>{const r=v.getBoundingClientRect();return r.width>80&&r.height>60;})
+      .sort((a,b)=>b.getBoundingClientRect().width*b.getBoundingClientRect().height-a.getBoundingClientRect().width*a.getBoundingClientRect().height);
+    for(const v of vids){
+      const cs=v.captureStream||v.mozCaptureStream; if(!cs)continue;
+      const stream=cs.call(v);
+      if(stream&&stream.getAudioTracks&&stream.getAudioTracks().length){
+        record('audio-fallback-video-capture',{muted:!!v.muted,readyState:v.readyState});
+        stopTabAudio('switch-video-capture');
+        // 复用同一套PCM发送：把video流当tabStream挂上
+        tabStream=stream; state.audioRmsAt=Date.now();
+        tabCtx=new AudioContext(); if(tabCtx.state==='suspended')tabCtx.resume().catch(()=>{});
+        tabSource=tabCtx.createMediaStreamSource(stream);
+        tabProcessor=tabCtx.createScriptProcessor(2048,2,1);
+        tabProcessor.onaudioprocess=e=>{ if(!locateOn())return;
+          if(!audioWs||audioWs.readyState!==WebSocket.OPEN)return;
+          const ch0=e.inputBuffer.getChannelData(0); let mono=ch0;
+          if(e.inputBuffer.numberOfChannels>1){ const ch1=e.inputBuffer.getChannelData(1);
+            mono=new Float32Array(ch0.length); for(let i=0;i<ch0.length;i++)mono[i]=(ch0[i]+ch1[i])/2; }
+          let rms=0; for(let i=0;i<mono.length;i+=16)rms+=mono[i]*mono[i];
+          if(Math.sqrt(rms/Math.max(1,mono.length/16))>0.003)state.audioRmsAt=Date.now();
+          const pcm=fmDownsampleToInt16(mono,tabCtx.sampleRate);
+          if(pcm.length){ try{audioWs.send(pcm.buffer);}catch(err){} } };
+        tabSource.connect(tabProcessor);
+        const mute=tabCtx.createGain(); mute.gain.value=0;
+        tabProcessor.connect(mute); mute.connect(tabCtx.destination);
+        state.tabAudioActive=true; state.tabAudio='视频直采(本地静音)'; state.alertMsg='';
+        connectAudioWS(); update(); return true;
+      }
+    }
+  }catch(e){ record('audio-fallback-video-capture-fail',{err:String(e&&e.message||e)}); }
+  return false;
+}
+setInterval(async ()=>{
+  if(!locateOn()||!state.tabAudioActive||state.audioFallbackTried)return;
+  if(Date.now()-state.audioRmsAt<12000)return;
+  state.audioFallbackTried=true;
+  record('audio-silent-12s',{tabAudio:state.tabAudio});
+  const ok=await fmTryVideoCapture();
+  if(!ok){ state.alertMsg='⚠ 音频无声：已降级时长定位+公屏集中回复判断场控1；检查共享音频/直播声音后暂停再开始可重试';
+    record('audio-silent-fallback-public',{}); update(); }
+},3000);
+window.__fieldTabAudio={start:startTabAudio,stop:stopTabAudio,videoCapture:fmTryVideoCapture,get active(){return state.tabAudioActive;}};
 
 // ===== v0.6.5 三个独立开关：各自开始/暂停，互不影响 =====
 function fmSyncLegacy(){ state.userStarted=locateOn(); state.manualPaused=!locateOn(); }
@@ -628,7 +698,9 @@ function fmEnsureLocate(){ // 场控1或场控2开始时确保音频/定位（�
 $('#fm-f1').addEventListener('click',()=>{
   state.modules.field1.on=!f1On(); fmSyncLegacy();
   record(f1On()?'field1-start':'field1-pause',{field2:f2On(),review:rvOn()});
-  if(f1On()) fmEnsureLocate();
+  if(f1On()){ fmEnsureLocate();
+    if(!f2On()) fmDomLock(()=>fmOpenSubTab('场控1')).catch(()=>{}); // 预热场控1面板，引导来时少等渲染
+  }
   else { try{f1AutoQueue.length=0;}catch(e){} } // 暂停丢弃排队引导，不补发；不影响场控2/审核
   update();
 });
@@ -679,9 +751,16 @@ window.__fieldImportDone=function(file){
   update(); return state.currentFile;
 };
 // 直播时长跟随：读场次数据「直播时长 HH:MM:SS」，对齐逐字稿秒数定位段落（只前进）
+let fmDurationEl=null;
 function readLiveDuration(){
-  const txt=document.body.innerText||'';
-  const m=txt.match(/直播时长[^0-9]{0,20}(\d{1,2}:\d{2}:\d{2})/);
+  const grab=el=>{ if(!el||!el.isConnected)return null;
+    const m=(el.innerText||el.textContent||'').match(/直播时长[^0-9]{0,20}(\d{1,2}:\d{2}:\d{2})/);
+    return m?parseDurationText(m[1]):null; };
+  let v=grab(fmDurationEl); if(v!==null)return v;
+  fmDurationEl=[...document.querySelectorAll('div,span,p,td')].find(el=>{
+    const t=(el.innerText||''); return t.length<120&&t.includes('直播时长'); })||null;
+  v=grab(fmDurationEl); if(v!==null)return v;
+  const m=(document.body?document.body.innerText||'':'').match(/直播时长[^0-9]{0,20}(\d{1,2}:\d{2}:\d{2})/);
   return m?parseDurationText(m[1]):null;
 }
 function autoStart(sec){
@@ -739,7 +818,7 @@ function connectWS(){
     ws.onopen=()=>{ state.ws='已连接 ws://127.0.0.1:8765'; state.asrConnected=true; wsRetry=0; record('asr-connected',{}); update(); };
     ws.onmessage=ev=>{ try{ const m=JSON.parse(ev.data); if(m.type==='transcript'&&m.text) onTranscript(m.text,'asr'); }catch(e){} };
     ws.onclose=()=>{ state.ws='未连接（助手未启动时正常）'; if(state.asrConnected)record('asr-disconnected',{note:'时长兜底恢复'}); state.asrConnected=false; update();
-      wsRetry++; setTimeout(connectWS,Math.min(30000,3000+wsRetry*2000)); }; // v0.6.12 无限退避重连
+      wsRetry++; setTimeout(connectWS,Math.min(5000,800+wsRetry*700)); }; // v0.6.13 快速重连，少错过引导窗口
     ws.onerror=()=>{ try{ws.close();}catch(e){} };
   }catch(e){ state.ws='连接失败'; update(); }
 }
@@ -965,7 +1044,7 @@ const rvObserver=new MutationObserver(muts=>{
   rvTick('mutation');
 });
 rvObserver.observe(document.body,{childList:true,subtree:true,characterData:true});
-setInterval(()=>{ rvTick('poll'); updateReview(); },500);
+setInterval(()=>{ if(rvOn()){ rvTick('poll'); updateReview(); } },500);
 window.__marsAutoReview={version:'0.10.0-integrated',state:rvState,classify:rvClassify,pendingItems:rvPendingItems};
 rvRecord('started',{dryRun:rvState.dryRun,badge:rvAuditBadgeCount()});
 updateReview();
@@ -1031,11 +1110,11 @@ async function field1SendInner(text,count,trigger){
     if(!opened){ msg('⚠ 没找到场控1标签，场控1未发送「'+text+'」×'+qty); record('field1-fail',{text,qty,trigger:trigger||'',reason:'no-tab'}); return false; }
     // 等面板渲染：轮询最多3秒，1.5秒无候选再点一次场控1标签
     let area=null, cands=[];
-    for(let waited=0;waited<=3000;waited+=300){
+    for(let waited=0;waited<=2000;waited+=100){
       cands=areaCandidates();
       if(cands.length){ area=cands[0].el; break; }
-      if(waited===1500){ const t=fmFindExact('场控1'); if(t)t.click(); }
-      await fmSleep(300);
+      if(waited===800){ const t=fmFindExact('场控1'); if(t)t.click(); }
+      await fmSleep(100);
     }
     record('field1-area-candidates',{count:cands.length,
       top:cands.slice(0,5).map(c=>({tag:c.tag,ph:c.ph,left:c.left,top:c.top,w:c.w,h:c.h,score:Math.round(c.score)}))});
@@ -1047,8 +1126,8 @@ async function field1SendInner(text,count,trigger){
     const ar=area.getBoundingClientRect();
     record('field1-area',{placeholder:(area.placeholder||'').slice(0,40),
       left:Math.round(ar.left),top:Math.round(ar.top),w:Math.round(ar.width),h:Math.round(ar.height)});
-    fmSetValue(area,text); await fmSleep(150);
-    if((area.value||'').trim()!==text.trim()){ fmSetValue(area,text); await fmSleep(150);
+    fmSetValue(area,text); await fmSleep(40);
+    if((area.value||'').trim()!==text.trim()){ fmSetValue(area,text); await fmSleep(40);
       record('field1-area-readback-retry',{got:(area.value||'').slice(0,60)}); }
     // 数量输入：场控1区域内、靠近文本框的数字输入
     const qtyInputs=[...document.querySelectorAll('input')]
@@ -1060,13 +1139,12 @@ async function field1SendInner(text,count,trigger){
         Math.abs(fmCenterY(a)-fmCenterY(area))-Math.abs(fmCenterY(b)-fmCenterY(area)));
     record('field1-qty-candidates',{count:qtyInputs.length});
     let qtyReadback=null;
-    if(qtyInputs.length){ fmSetValue(qtyInputs[0],String(qty)); qtyInputs[0].dispatchEvent(new Event('blur',{bubbles:true})); await fmSleep(150);
-      if((qtyInputs[0].value||'').trim()!==String(qty)){ fmSetValue(qtyInputs[0],String(qty)); await fmSleep(150); }
+    if(qtyInputs.length){ fmSetValue(qtyInputs[0],String(qty)); qtyInputs[0].dispatchEvent(new Event('blur',{bubbles:true})); await fmSleep(40);
+      if((qtyInputs[0].value||'').trim()!==String(qty)){ fmSetValue(qtyInputs[0],String(qty)); await fmSleep(40); }
       qtyReadback=(qtyInputs[0].value||'').trim(); }
     record('field1-qty',{qty,qtyReadback,found:qtyInputs.length>0});
     if(qtyReadback!==String(qty)){ msg('⚠ 场控1数量未确认（目标'+qty+'，读回'+qtyReadback+'），未发送'); record('field1-fail',{text,qty,qtyReadback,trigger:trigger||'',reason:'qty-readback'}); return false; }
     if((area.value||'').trim()!==text.trim()){ msg('⚠ 场控1变体未确认填入，未发送'); record('field1-fail',{text,qty,got:(area.value||'').slice(0,80),trigger:trigger||'',reason:'variant-readback'}); return false; }
-    await fmSleep(200);
     // 发送按钮：场控1区域内、靠近文本框，排除助理区发送
     const sendCands=[...document.querySelectorAll('button,a,span,div')].filter(el=>
       fmVisible(el)&&/^(发送|立即发送|确认发送)$/.test((el.innerText||'').trim())&&el.children.length<=2)
@@ -1081,7 +1159,7 @@ async function field1SendInner(text,count,trigger){
     const variants=text.split(',');
     // 公屏验证只看左侧互动区（x<15%宽），按整行精确计数，避免全文含场控2列表/短词误判
     const publicText=()=>[...document.querySelectorAll('div,span,p')]
-      .filter(el=>{const r=el.getBoundingClientRect();return fmVisible(el)&&r.left<window.innerWidth*0.16&&r.width>20&&r.width<window.innerWidth*0.2;})
+      .filter(el=>{const r=el.getBoundingClientRect();return fmVisible(el)&&r.left<window.innerWidth*(window.innerWidth<1150?0.30:0.16)&&r.width>20&&r.width<window.innerWidth*(window.innerWidth<1150?0.36:0.2);})
       .map(el=>(el.innerText||'').trim()).filter(t=>t&&t.length<=40).join('\n');
     const countVar=body=>body.split('\n').filter(line=>variants.includes(line.trim())).length;
     const beforeBody=document.body.innerText||'';
@@ -1096,18 +1174,18 @@ async function field1SendInner(text,count,trigger){
     let cleared=false,tip=false,onScreen=false,afterCount=beforeCount,retried=false,dialogSeen=false,dialogClicked=false;
     sendBtn.click();
     // 批量15条约2条/秒+公屏延迟，验证等12秒；每轮先处理确认弹窗
-    for(let waited=0;waited<=12000;waited+=500){
-      await fmSleep(500);
+    for(let waited=0;waited<=12000;waited+=200){
+      await fmSleep(200);
       const dlg=findConfirm();
       if(dlg&&!dialogClicked){ dialogSeen=true; dlg.click(); dialogClicked=true;
-        record('field1-confirm-dialog',{btn:(dlg.innerText||'').trim(),waited}); await fmSleep(400); }
+        record('field1-confirm-dialog',{btn:(dlg.innerText||'').trim(),waited}); await fmSleep(150); }
       const after=document.body.innerText||'';
       cleared=!area.isConnected||!area.value||area.value.trim()==='';
       tip=/发送成功/.test(after)&&!/发送成功/.test(beforeBody.slice(-2000));
       afterCount=countVar(publicText()); onScreen=afterCount>beforeCount;
-      if(onScreen||tip) break;
+      if(onScreen||tip||(dialogClicked&&cleared&&waited>=1000)) break; // 确认+清空即释放，不占满验证窗口错过下一引导
       // 只在无弹窗、框内原文还在、按钮可用时补点一次，防重复发送
-      if(waited>=4000&&!dialogSeen&&!cleared&&!retried&&!sendBtn.disabled&&(area.value||'').trim()===text.trim()){
+      if(waited>=2500&&!dialogSeen&&!cleared&&!retried&&!sendBtn.disabled&&(area.value||'').trim()===text.trim()){
         retried=true; record('field1-send-retry-click',{text,qty,trigger:trigger||''}); sendBtn.click(); }
     }
     const ok=onScreen||tip||(dialogClicked&&cleared);
@@ -1225,13 +1303,14 @@ function field1AutoScan(segNum){
 }
 function field1AutoPump(){
   if(f1AutoTimer||!f1AutoQueue.length) return;
-  const gap=(f1AutoQueue[0]&&f1AutoQueue[0].guide)?3000:CONFIG.FIELD1_MIN_GAP_MS; const wait=Math.max(0,gap-(Date.now()-f1AutoLastAt)); // v0.6.12 引导立即发
+  const gap=(f1AutoQueue[0]&&f1AutoQueue[0].guide)?1500:CONFIG.FIELD1_MIN_GAP_MS; const wait=Math.max(0,gap-(Date.now()-f1AutoLastAt)); // v0.6.12 引导立即发
   f1AutoTimer=setTimeout(async ()=>{
     f1AutoTimer=null;
     const job=f1AutoQueue.shift();
     if(!job) return;
+    if(job.guide&&job.at&&Date.now()-job.at>20000){ record('field1-guide-drop-stale',{key:job.key,ageMs:Date.now()-job.at,note:'错过窗口不补发'}); field1AutoPump(); return; }
     if(!f1On()){ record('field1-auto-drop-paused',{segment:job.seg,key:job.key,note:'场控1暂停丢弃不补发'}); field1AutoPump(); return; }
-    f1AutoLastAt=Date.now();
+    f1AutoLastAt=Date.now(); state.lastField1At=Date.now();
     const trigger=job.plan?('语义计划·第'+job.seg+'段:'+job.reason):('自动·第'+job.seg+'段「'+job.hit+'」');
     let ok=false;
     try{
@@ -1324,6 +1403,41 @@ function field1GuideScan(text){
   return true;
 }
 window.__field1GuideScan=field1GuideScan;
+// v0.6.13 公屏兜底：ASR无声/未共享时，学员短回复在2秒内集中新增>=5条，判老师刚引导，场控1跟发同内容。
+// 只看增量防历史误判；自己刚发过20秒内不扫防机器人回声循环；30秒同词去重。
+const FM_PUBLIC_REPLIES=new Set(['1','2','3','4','有','对','是的','准','懂','明白','理解','想','收到','能','好','认同','同意','重要','听到','准备好了']);
+let fmPublicBaseline=null;
+function fmPublicCounts(){
+  const W=window.innerWidth||1200, counts=new Map();
+  [...document.querySelectorAll('div,span,p')].forEach(el=>{
+    const r=el.getBoundingClientRect();
+    if(!fmVisible(el)||r.left>=W*(W<1150?0.30:0.16)||r.width<=20||r.width>=W*(W<1150?0.36:0.2))return;
+    const t=(el.innerText||'').trim();
+    if(FM_PUBLIC_REPLIES.has(t))counts.set(t,(counts.get(t)||0)+1);
+  });
+  return counts;
+}
+setInterval(()=>{
+  if(!f1On()){ fmPublicBaseline=null; return; }
+  const asrSilent=!state.tabAudioActive||Date.now()-state.audioRmsAt>15000||Date.now()-state.asrLastAt>30000;
+  if(!asrSilent){ fmPublicBaseline=null; return; } // ASR正常时不靠公屏猜
+  if(Date.now()-state.lastField1At<20000){ fmPublicBaseline=null; return; }
+  const counts=fmPublicCounts();
+  if(!fmPublicBaseline){ fmPublicBaseline=counts; return; }
+  let best=null,bestDelta=0;
+  counts.forEach((c,t)=>{ const d=c-(fmPublicBaseline.get(t)||0); if(d>bestDelta){bestDelta=d;best=t;} });
+  fmPublicBaseline=counts;
+  if(best&&bestDelta>=5){
+    const now=Date.now();
+    if(now-(f1GuideLast.get(best)||0)<30000)return;
+    f1GuideLast.set(best,now);
+    f1AutoQueue.unshift({seg:state.current,key:'public:'+best,group:null,answers:field1GuideVariants(best),
+      hit:'公屏集中回复'+best+'x'+bestDelta,count:CONFIG.FIELD1_AUTO_COUNT||15,guide:true,at:now,reason:'公屏兜底'+best});
+    record('field1-public-fallback-queue',{x:best,delta:bestDelta,segment:state.current});
+    state.alertMsg='公屏兜底：学员集中回复「'+best+'」，场控1跟发';
+    field1AutoPump(); update();
+  }
+},2000);
 
 window.__field1AutoScan=field1AutoScan;
 
