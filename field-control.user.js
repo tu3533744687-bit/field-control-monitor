@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         星炎云场控+审核一体化（第二节·逐条发送+秒过审核）
 // @namespace    marscrm-field-monitor
-// @version      0.5.2
+// @version      0.5.3
 // @description  全自动：场控2按讲课进度逐条发送 + 场控1语义计划回复+通用批量发送 + 秒过审核（三档口径）。助手全程操作，用户无需操作界面。
 // @match        https://assistant.marscrm.cn/*
 // @run-at       document-idle
@@ -12,6 +12,7 @@
 (() => {
 'use strict';
 if (window.__fieldAuditV04) return;
+const SCRIPT_VERSION='0.5.3';
 // ===== 代码内配置（助手维护，用户不操作）=====
 const CONFIG={
   AUTO_START:true,          // 页面加载后自动跟段并逐条发送，无需点开始
@@ -161,7 +162,7 @@ const state={current:1,log:[],ws:'未连接',started:false,lastDurationSec:null,
 const panel=document.createElement('div');
 panel.id='field-audit-panel';
 panel.style.cssText='position:fixed;left:8px;bottom:8px;z-index:99999;background:rgba(16,42,67,.82);color:#fff;padding:5px 8px;border-radius:6px;font-size:11px;line-height:1.45;max-width:520px;opacity:.92';
-panel.innerHTML='<span id="fm-status">场控审核 v0.4.7 启动中…</span> '+
+panel.innerHTML='<span id="fm-status">场控审核 v0.5.3 启动中…</span> '+
  '<button id="fm-pause" style="font-size:11px;padding:1px 6px">暂停</button>'+
  '<div id="fm-alert" style="color:#ffb3b3;font-weight:bold"></div>';
 document.body.appendChild(panel);
@@ -435,7 +436,7 @@ function update(){
   const mode=state.manualPaused?'已暂停(助手)':es.missing?'⚠缺行暂停待恢复':es.running?'自动发送中':'等待直播时长';
   const badge=(typeof rvAuditBadgeCount==='function')?rvAuditBadgeCount():null;
   const rv=(typeof rvState!=='undefined')?('｜审核'+(rvState.dryRun?'干跑':'自动')+' 待'+(badge===null?'?':badge)+' 通过'+rvState.approved+' 拒绝'+rvState.rejected+' 留审'+rvHeldCount):'';
-  $('#fm-status').textContent='v0.4.7｜'+mode+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
+  $('#fm-status').textContent='v'+SCRIPT_VERSION+'｜'+mode+'｜第'+state.current+'/'+SEGMENTS.length+'段'+(seg&&seg.c?' '+seg.c:'')+
    '｜已发'+es.sentCount+'｜队列'+es.queue.length+
    (nxt?'｜下一条 表'+nxt.file+' 序号'+nxt.index:'')+
    (state.currentFile?'｜当前表'+state.currentFile:'')+rv+
@@ -996,6 +997,48 @@ function field1PlanTick(elapsed){
 window.__field1PlanTick=field1PlanTick;
 window.__field1AutoScan=field1AutoScan;
 
-connectWS(); update(); record('started',{segments:SEGMENTS.length,version:'0.5.2',autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
+// ===== 自动更新检测 v0.5.3：每60秒查GitHub新版，油猴已更新脚本后自动刷新加载，免手动刷新 =====
+// 注意：本检测只能发现新版并刷新页面；脚本本体仍由油猴按其更新间隔下载更新，
+// 若油猴尚未拉到新版，刷新后仍是旧版，此时靠sessionStorage保证同一版本只刷一次、不循环。
+const UPDATE_RAW_URL='https://raw.githubusercontent.com/tu3533744687-bit/field-control-monitor/main/field-control.user.js';
+let updateReloadPending='';
+function fmVersionNewer(a,b){ // a>b ?
+  const pa=String(a).split('.').map(n=>parseInt(n,10)||0), pb=String(b).split('.').map(n=>parseInt(n,10)||0);
+  for(let i=0;i<Math.max(pa.length,pb.length);i++){ if((pa[i]||0)!==(pb[i]||0)) return (pa[i]||0)>(pb[i]||0); }
+  return false;
+}
+async function fmCheckUpdate(){
+  try{
+    if(updateReloadPending) return;
+    const r=await fetch(UPDATE_RAW_URL+'?t='+Date.now(),{cache:'no-store'});
+    if(!r.ok) return;
+    const head=(await r.text()).slice(0,3000);
+    const m=head.match(/@version\s+([0-9]+(?:\.[0-9]+)*)/);
+    if(!m) return;
+    const latest=m[1];
+    if(!fmVersionNewer(latest,SCRIPT_VERSION)) return;
+    let already='';
+    try{ already=sessionStorage.getItem('fm-auto-reloaded-for')||''; }catch(e){}
+    if(already===latest){ record('update-check-skip-reloaded',{latest,current:SCRIPT_VERSION}); return; }
+    updateReloadPending=latest;
+    record('update-found',{latest,current:SCRIPT_VERSION,field1Busy:!!f1Busy});
+    const tryReload=()=>{
+      if(f1Busy){ // 场控1发送中不刷新，等其完成
+        state.alertMsg='⬆ 发现新版 v'+latest+'，场控1发送完成后自动刷新加载…'; update();
+        setTimeout(tryReload,5000); return;
+      }
+      try{ sessionStorage.setItem('fm-auto-reloaded-for',latest); }catch(e){}
+      state.alertMsg='⬆ 发现新版 v'+latest+'，正在自动刷新加载…'; update();
+      record('update-auto-reload',{latest,current:SCRIPT_VERSION});
+      setTimeout(()=>location.reload(),1500);
+    };
+    tryReload();
+  }catch(e){ record('update-check-error',{err:String(e)}); }
+}
+setTimeout(fmCheckUpdate,10000);
+setInterval(fmCheckUpdate,60000);
+window.__fieldCheckUpdate=fmCheckUpdate;
+
+connectWS(); update(); record('started',{segments:SEGMENTS.length,version:SCRIPT_VERSION,autoStart:CONFIG.AUTO_START,autoReview:CONFIG.AUTO_REVIEW});
 window.__fieldAuditV04={state,engine,locate,SEGMENTS,expandSegment,segmentAtSecond,review:rvState,field1Send,config:CONFIG};
 })();
